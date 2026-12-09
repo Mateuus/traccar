@@ -37,7 +37,7 @@ RUN npm run build
 
 # ── 3. JRE mínimo (mesmos módulos da imagem oficial) ─────────────────────────
 FROM eclipse-temurin:21-alpine AS jre
-RUN jlink --add-modules java.se,jdk.charsets,jdk.crypto.ec,jdk.unsupported \
+RUN jlink --add-modules java.se,jdk.charsets,jdk.crypto.ec,jdk.net,jdk.unsupported \
     --strip-debug --no-header-files --no-man-pages --output /jre
 
 # ── 4. Imagem final ──────────────────────────────────────────────────────────
