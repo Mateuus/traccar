@@ -17,8 +17,10 @@ package org.traccar.api.resource;
 
 import org.traccar.api.BaseResource;
 import org.traccar.api.signature.TokenManager;
+import org.traccar.api.signature.TokenPurpose;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
+import org.traccar.helper.DateUtil;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Group;
@@ -74,10 +76,7 @@ public class ShareResource extends BaseResource {
         if (user.getTemporary()) {
             throw new SecurityException("Temporary user");
         }
-        if (user.getExpirationTime() != null
-                && (expiration == null || user.getExpirationTime().before(expiration))) {
-            expiration = user.getExpirationTime();
-        }
+        expiration = DateUtil.min(expiration, user.getExpirationTime());
 
         BaseModel object = storage.getObject(clazz, new Request(
                 new Columns.All(),
@@ -89,9 +88,7 @@ public class ShareResource extends BaseResource {
         }
 
         String shareEmail = shareEmail(user, object, name);
-
-        User share = storage.getObject(User.class, new Request(
-                new Columns.All(), new Condition.Equals("email", shareEmail)));
+        User share = findShare(user, object, name);
 
         /*
          * RDM: quem compartilha ESCOLHE se o link pode mandar comando (bloquear/desbloquear).
@@ -149,7 +146,7 @@ public class ShareResource extends BaseResource {
             cacheManager.invalidateObject(true, User.class, share.getId(), ObjectOperation.UPDATE);
         }
 
-        String token = tokenManager.generateToken(share.getId(), expiration);
+        String token = tokenManager.generateToken(share.getId(), expiration, TokenPurpose.ACCESS);
 
         /*
          * RDM: o token fica gravado no proprio compartilhamento.
@@ -169,11 +166,29 @@ public class ShareResource extends BaseResource {
      * O e-mail do usuario temporario e a CHAVE do compartilhamento. No upstream ela so tem
      * (dono, objeto) — dai existir um unico compartilhamento por veiculo. RDM: com nome, a chave
      * ganha um terceiro pedaco e passam a caber varios ("para o cliente", "para o guincho"), cada
-     * um com prazo e permissoes proprios. Sem nome, a chave e exatamente a do upstream. Sempre em
-     * minusculas: o User.setEmail do upstream normaliza o que grava (6.18), e a busca precisa
-     * bater com o gravado em banco de collation sensivel a caixa.
+     * um com prazo e permissoes proprios. Sem nome, a chave e exatamente a do upstream.
+     *
+     * Desde fa38e5574 (12/2026) o upstream monta a chave pelo ID do dono e do objeto
+     * ("user:<id>:device:<id>"), nao mais pelo e-mail do dono + uniqueId: com o e-mail, uma conta
+     * cujo e-mail tivesse ":" podia colidir com o compartilhamento de outra. Seguimos o mesmo
+     * formato (e o upstream agora recusa ":" no e-mail de usuario nao temporario). Sempre em
+     * minusculas: o User.setEmail normaliza o que grava, e a busca precisa bater com o gravado.
      */
     private static String shareEmail(User user, BaseModel object, String name) {
+        String shareEmail = sharePrefix(user)
+                + object.getClass().getSimpleName().toLowerCase(Locale.ROOT) + ":" + object.getId();
+        if (name != null && !name.isBlank()) {
+            shareEmail = shareEmail + ":" + name.trim();
+        }
+        return shareEmail.trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String sharePrefix(User user) {
+        return "user:" + user.getId() + ":";
+    }
+
+    /** Chave anterior a fa38e5574 (e-mail do dono + uniqueId), so para achar link ja emitido. */
+    private static String legacyShareEmail(User user, BaseModel object, String name) {
         String shareEmail;
         if (object instanceof Device device) {
             shareEmail = user.getEmail() + ":" + device.getUniqueId();
@@ -185,6 +200,47 @@ public class ShareResource extends BaseResource {
             shareEmail = shareEmail + ":" + name.trim();
         }
         return shareEmail.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /*
+     * Acha o compartilhamento de (dono, objeto, nome). Se so existir na chave antiga, ele e
+     * migrado para a nova aqui mesmo (o token continua valendo: aponta para o id do usuario, nao
+     * para o e-mail). Usuario NAO temporario na chave e recusado, como no upstream.
+     */
+    private User findShare(User user, BaseModel object, String name) throws Exception {
+        String shareEmail = shareEmail(user, object, name);
+        User share = storage.getObject(User.class, new Request(
+                new Columns.All(), new Condition.Equals("email", shareEmail)));
+        if (share == null) {
+            share = storage.getObject(User.class, new Request(
+                    new Columns.All(), new Condition.Equals("email", legacyShareEmail(user, object, name))));
+            if (share != null && share.getTemporary()) {
+                share.setEmail(shareEmail);
+                storage.updateObject(share, new Request(
+                        new Columns.Include("email"), new Condition.Equals("id", share.getId())));
+                cacheManager.invalidateObject(true, User.class, share.getId(), ObjectOperation.UPDATE);
+            }
+        }
+        if (share != null && !share.getTemporary()) {
+            throw new SecurityException("Invalid share user");
+        }
+        return share;
+    }
+
+    /*
+     * O compartilhamento e deste usuario? Chave nova ("user:<id>:") ou, para link emitido antes de
+     * fa38e5574 e ainda nao migrado, a antiga ("<e-mail do dono>:").
+     */
+    private static boolean isOwnShare(User user, User candidate) {
+        if (!candidate.getTemporary() || candidate.getEmail() == null) {
+            return false;
+        }
+        String email = candidate.getEmail();
+        if (email.startsWith(sharePrefix(user))) {
+            return true;
+        }
+        return !email.startsWith("user:") && user.getEmail() != null
+                && email.startsWith(user.getEmail().toLowerCase(Locale.ROOT) + ":");
     }
 
     @Path("device")
@@ -259,20 +315,18 @@ public class ShareResource extends BaseResource {
      * exige {@code checkManager}, e compartilhar nao exige. Sem isto, um usuario comum criaria
      * links e nunca mais os veria para revogar.
      *
-     * O recorte de dono e o prefixo do e-mail, que e como o proprio upstream identifica o
-     * compartilhamento: ninguem enxerga link de outra conta, nem administrador.
+     * O recorte de dono e o prefixo do e-mail-chave ({@link #isOwnShare}), que e como o proprio
+     * upstream identifica o compartilhamento: ninguem enxerga link de outra conta, nem administrador.
      */
     @Path("device")
     @GET
     public List<ShareInfo> getDeviceShares(@QueryParam("deviceId") long deviceId) throws StorageException {
         User user = permissionsService.getUser(getUserId());
         permissionsService.checkPermission(Device.class, getUserId(), deviceId);
-        String prefix = user.getEmail() + ":";
         var shares = new ArrayList<ShareInfo>();
         for (User candidate : storage.getObjects(User.class, new Request(
                 new Columns.All(), new Condition.Permission(User.class, Device.class, deviceId)))) {
-            if (candidate.getTemporary() && candidate.getEmail() != null
-                    && candidate.getEmail().startsWith(prefix)) {
+            if (isOwnShare(user, candidate)) {
                 shares.add(new ShareInfo(candidate));
             }
         }
@@ -292,8 +346,7 @@ public class ShareResource extends BaseResource {
         User user = permissionsService.getUser(getUserId());
         User share = storage.getObject(User.class, new Request(
                 new Columns.All(), new Condition.Equals("id", id)));
-        if (share == null || !share.getTemporary()
-                || share.getEmail() == null || !share.getEmail().startsWith(user.getEmail() + ":")) {
+        if (share == null || !isOwnShare(user, share)) {
             throw new SecurityException("Not a share of this user");
         }
         storage.removeObject(User.class, new Request(new Condition.Equals("id", id)));
@@ -315,9 +368,8 @@ public class ShareResource extends BaseResource {
         if (object == null) {
             throw new SecurityException("Object not found or no permission");
         }
-        User share = storage.getObject(User.class, new Request(
-                new Columns.All(), new Condition.Equals("email", shareEmail(user, object, null))));
-        if (share == null || !share.getTemporary()) {
+        User share = findShare(user, object, null);
+        if (share == null) {
             throw new WebApplicationException(Response.Status.NOT_FOUND);
         }
         return deleteShare(share.getId());

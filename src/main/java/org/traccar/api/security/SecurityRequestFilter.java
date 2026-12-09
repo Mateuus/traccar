@@ -21,9 +21,11 @@ import org.traccar.database.StatisticsManager;
 import org.traccar.model.User;
 import org.traccar.storage.StorageException;
 
+import jakarta.annotation.Priority;
 import jakarta.annotation.security.PermitAll;
 import jakarta.inject.Inject;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
@@ -35,6 +37,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.security.GeneralSecurityException;
 
+@Priority(Priorities.AUTHENTICATION)
 public class SecurityRequestFilter implements ContainerRequestFilter {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(SecurityRequestFilter.class);
@@ -72,7 +75,7 @@ public class SecurityRequestFilter implements ContainerRequestFilter {
                         User user = loginResult.getUser();
                         statisticsManager.registerRequest(user.getId());
                         securityContext = new UserSecurityContext(
-                                new UserPrincipal(user.getId(), loginResult.getExpiration()));
+                                new UserPrincipal(user.getId(), loginResult.getExpiration(), loginResult.getTokenId()));
                     }
                 } catch (StorageException | GeneralSecurityException | IOException e) {
                     throw new WebApplicationException(e);
@@ -85,7 +88,7 @@ public class SecurityRequestFilter implements ContainerRequestFilter {
                     User user = loginResult.getUser();
                     statisticsManager.registerRequest(user.getId());
                     securityContext = new UserSecurityContext(
-                            new UserPrincipal(user.getId(), loginResult.getExpiration()));
+                            new UserPrincipal(user.getId(), loginResult.getExpiration(), loginResult.getTokenId()));
                 }
 
             }

@@ -220,6 +220,13 @@ public class TeltonikaProtocolDecoder extends BaseProtocolDecoder {
         register(66, any, (p, b) -> p.set(Position.KEY_POWER, b.readUnsignedShort() / 1000.0));
         register(67, any, (p, b) -> p.set(Position.KEY_BATTERY, b.readUnsignedShort() / 1000.0));
         register(68, fmbXXX.or(ftXXX), (p, b) -> p.set("batteryCurrent", b.readUnsignedShort() / 1000.0));
+        register(69, fmbXXX.and(fmb6XX.negate()), (p, b) -> {
+            int status = b.readUnsignedByte();
+            if (status == 2 || status == 4) {
+                p.setValid(false);
+            }
+            p.set(Position.PREFIX_IO + 69, status);
+        });
         register(70, ftXXX, (p, b) -> p.set(Position.KEY_DEVICE_TEMP, b.readShort() / 10.0));
         register(72, fmbXXX, (p, b) -> p.set(Position.PREFIX_TEMP + 1, b.readInt() / 10.0));
         register(73, fmbXXX, (p, b) -> p.set(Position.PREFIX_TEMP + 2, b.readInt() / 10.0));
@@ -463,17 +470,25 @@ public class TeltonikaProtocolDecoder extends BaseProtocolDecoder {
 
             position.set("priority", buf.readUnsignedByte());
 
-            position.setLongitude(buf.readInt() / 10000000.0);
-            position.setLatitude(buf.readInt() / 10000000.0);
-            position.setAltitude(buf.readShort());
-            position.setCourse(buf.readUnsignedShort());
-
+            int longitude = buf.readInt();
+            int latitude = buf.readInt();
+            int altitude = buf.readShort();
+            int course = buf.readUnsignedShort();
             int satellites = buf.readUnsignedByte();
+            int speed = buf.readUnsignedShort();
+
             position.set(Position.KEY_SATELLITES, satellites);
 
-            position.setValid(satellites != 0);
-
-            position.setSpeed(UnitsConverter.knotsFromKph(buf.readUnsignedShort()));
+            if (latitude != Integer.MAX_VALUE) {
+                position.setLongitude(longitude / 10000000.0);
+                position.setLatitude(latitude / 10000000.0);
+                position.setAltitude(altitude);
+                position.setCourse(course);
+                position.setValid(satellites != 0);
+                position.setSpeed(UnitsConverter.knotsFromKph(speed));
+            } else {
+                getLastLocation(position, position.getDeviceTime());
+            }
 
             position.set(Position.KEY_EVENT, readExtByte(buf, codec, CODEC_8_EXT, CODEC_16));
             if (codec == CODEC_16) {

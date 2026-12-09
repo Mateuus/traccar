@@ -21,9 +21,13 @@ import org.traccar.api.security.CodeRequiredException;
 import org.traccar.api.security.LoginResult;
 import org.traccar.api.security.LoginService;
 import org.traccar.api.signature.TokenManager;
+import org.traccar.api.signature.TokenPurpose;
+import org.traccar.broadcast.BroadcastService;
 import org.traccar.database.OpenIdProvider;
+import org.traccar.helper.DateUtil;
 import org.traccar.helper.LogAction;
 import org.traccar.helper.SessionHelper;
+import org.traccar.model.ObjectOperation;
 import org.traccar.model.RevokedToken;
 import org.traccar.model.User;
 import org.traccar.storage.StorageException;
@@ -35,7 +39,6 @@ import jakarta.annotation.Nullable;
 import jakarta.annotation.security.PermitAll;
 import jakarta.inject.Inject;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.FormParam;
@@ -69,6 +72,9 @@ public class SessionResource extends BaseResource {
     private TokenManager tokenManager;
 
     @Inject
+    private BroadcastService broadcastService;
+
+    @Inject
     private LogAction actionLogger;
 
     @Context
@@ -87,18 +93,15 @@ public class SessionResource extends BaseResource {
             }
             if (loginResult != null) {
                 User user = loginResult.getUser();
-                SessionHelper.userLogin(actionLogger, request, user, loginResult.getExpiration());
+                SessionHelper.userLogin(
+                        actionLogger, request, user, loginResult.getExpiration(), loginResult.getTokenId());
                 return user;
             }
         }
 
-        HttpSession session = request.getSession(false);
-        Long userId = session != null ? (Long) session.getAttribute(SessionHelper.USER_ID_KEY) : null;
-        if (userId != null && SessionHelper.isSessionOriginValid(request)) {
-            User user = permissionsService.getUser(userId);
-            if (user != null) {
-                return user;
-            }
+        LoginResult loginResult = loginService.login(request);
+        if (loginResult != null && loginResult.getUser() != null) {
+            return loginResult.getUser();
         }
 
         throw new WebApplicationException(Response.status(Response.Status.NOT_FOUND).build());
@@ -110,7 +113,8 @@ public class SessionResource extends BaseResource {
         permissionsService.checkUser(getUserId(), userId);
         User user = storage.getObject(User.class, new Request(
                 new Columns.All(), new Condition.Equals("id", userId)));
-        SessionHelper.userLogin(actionLogger, request, user, getUserPrincipal().getExpiration());
+        SessionHelper.userLogin(
+                actionLogger, request, user, getUserPrincipal().getExpiration(), getUserPrincipal().getTokenId());
         return user;
     }
 
@@ -132,7 +136,7 @@ public class SessionResource extends BaseResource {
         }
         if (loginResult != null) {
             User user = loginResult.getUser();
-            SessionHelper.userLogin(actionLogger, request, user, null);
+            SessionHelper.userLogin(actionLogger, request, user, null, null);
             return user;
         } else {
             actionLogger.failedLogin(request);
@@ -151,11 +155,8 @@ public class SessionResource extends BaseResource {
     @POST
     public String requestToken(
             @FormParam("expiration") Date expiration) throws StorageException, GeneralSecurityException, IOException {
-        Date currentExpiration = getUserPrincipal().getExpiration();
-        if (currentExpiration != null && (expiration == null || currentExpiration.before(expiration))) {
-            expiration = currentExpiration;
-        }
-        String token = tokenManager.generateToken(getUserId(), expiration);
+        expiration = DateUtil.min(expiration, getUserPrincipal().getExpiration());
+        String token = tokenManager.generateToken(getUserId(), expiration, TokenPurpose.ACCESS);
         TokenManager.TokenData data = tokenManager.decodeToken(token);
         actionLogger.token(request, getUserId(), data.getId());
         return token;
@@ -164,11 +165,12 @@ public class SessionResource extends BaseResource {
     @Path("token/revoke")
     @POST
     public Response revokeToken(
-            @FormParam("token") String token) throws StorageException, GeneralSecurityException, IOException {
+            @FormParam("token") String token) throws Exception {
         TokenManager.TokenData data = tokenManager.decodeToken(token);
         RevokedToken revokedToken = new RevokedToken();
         revokedToken.setId(data.getId());
         storage.addObject(revokedToken, new Request(new Columns.Include("id")));
+        broadcastService.invalidateObject(true, RevokedToken.class, data.getId(), ObjectOperation.ADD);
         return Response.noContent().build();
     }
 
@@ -179,7 +181,7 @@ public class SessionResource extends BaseResource {
         if (openIdProvider == null) {
             throw new UnsupportedOperationException("OpenID not enabled");
         }
-        return Response.seeOther(openIdProvider.createAuthUri()).build();
+        return Response.seeOther(openIdProvider.createAuthUri(request)).build();
     }
 
     @PermitAll

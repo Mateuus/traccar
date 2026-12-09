@@ -120,6 +120,9 @@ public class DatabaseStorage extends Storage {
 
     @Override
     public <T> List<Long> addObjects(List<T> entities, Request request) throws StorageException {
+        if (databaseType.equals("Microsoft SQL Server")) {
+            return super.addObjects(entities, request);
+        }
         Class<?> entityClass = entities.getFirst().getClass();
         List<String> columns = request.getColumns().getColumns(entityClass, "get");
         try (QueryBuilder builder = QueryBuilder.create(
@@ -390,10 +393,7 @@ public class DatabaseStorage extends Storage {
         StringBuilder result = new StringBuilder();
         if (order != null) {
             result.append(" ORDER BY ");
-            result.append(order.getColumn());
-            if (order.getDescending()) {
-                result.append(" DESC");
-            }
+            result.append(formatColumns(order.getColumns(), c -> order.getDescending() ? c + " DESC" : c));
             if (order.getLimit() > 0) {
                 if (databaseType.equals("Microsoft SQL Server")) {
                     result.append(" OFFSET ");

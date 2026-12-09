@@ -1012,8 +1012,7 @@ public class Jt808ProtocolDecoder extends BaseProtocolDecoder {
                             position.set("lock" + i + "Id", ByteBufUtil.hexDump(buf.readSlice(5)));
                             position.set("lock" + i + "Card", ByteBufUtil.hexDump(buf.readSlice(5)));
                             position.set("lock" + i + "Battery", buf.readUnsignedByte());
-                            int status = buf.readUnsignedShort();
-                            position.set("lock" + i + "Locked", !BitUtil.check(status, 5));
+                            position.set("lock" + i + "Status", buf.readUnsignedShort());
                         }
                     }
                     break;
@@ -1032,9 +1031,13 @@ public class Jt808ProtocolDecoder extends BaseProtocolDecoder {
                     }
                     break;
                 case 0xE3:
-                    buf.readUnsignedByte(); // reserved
-                    position.set(Position.KEY_BATTERY_LEVEL, buf.readUnsignedByte());
-                    position.set(Position.KEY_BATTERY, buf.readUnsignedShort() / 100.0);
+                    if (length >= 4) {
+                        buf.readUnsignedByte(); // reserved
+                        position.set(Position.KEY_BATTERY_LEVEL, buf.readUnsignedByte());
+                        position.set(Position.KEY_BATTERY, buf.readUnsignedShort() / 100.0);
+                    } else if (length == 1 && buf.readUnsignedByte() == 1) {
+                        position.addAlarm(Position.ALARM_LOW_BATTERY);
+                    }
                     break;
                 case 0xE4:
                     if (buf.readUnsignedByte() == 0) {
@@ -1372,10 +1375,12 @@ public class Jt808ProtocolDecoder extends BaseProtocolDecoder {
                     break;
                 case 0xEC:
                 case 0xF4:
-                    while (buf.readerIndex() < endIndex) {
-                        String mac = ByteBufUtil.hexDump(buf.readSlice(6)).replaceAll("(..)", "$1:");
-                        network.addWifiAccessPoint(WifiAccessPoint.from(
-                                mac.substring(0, mac.length() - 1), buf.readByte()));
+                    if (length % 7 == 0) {
+                        while (buf.readerIndex() < endIndex) {
+                            String mac = ByteBufUtil.hexDump(buf.readSlice(6)).replaceAll("(..)", "$1:");
+                            network.addWifiAccessPoint(WifiAccessPoint.from(
+                                    mac.substring(0, mac.length() - 1), buf.readByte()));
+                        }
                     }
                     break;
                 case 0xF5:
@@ -1421,7 +1426,7 @@ public class Jt808ProtocolDecoder extends BaseProtocolDecoder {
                         position.set(Position.KEY_HUMIDITY, buf.readUnsignedShort() / 10.0);
                     } else if (length >= 9) {
                         buf.skipBytes(length); // apn information
-                    } else {
+                    } else if (length >= 4) {
                         position.set(Position.KEY_BATTERY, buf.readUnsignedInt() / 1000.0);
                         if (length >= 5) {
                             short batteryStatus = buf.readUnsignedByte();
@@ -1663,7 +1668,20 @@ public class Jt808ProtocolDecoder extends BaseProtocolDecoder {
 
         int type = buf.readUnsignedByte();
 
-        if (type == 0x40) {
+        if (type == 0x01 || type == 0x04 || type == 0x83) {
+
+            int length = buf.readableBytes() - 2;
+            if (BufferUtil.isPrintable(buf, length)) {
+                Position position = new Position(getProtocolName());
+                position.setDeviceId(deviceSession.getDeviceId());
+
+                getLastLocation(position, null);
+                position.set(Position.KEY_RESULT, buf.readCharSequence(length, StandardCharsets.US_ASCII).toString());
+
+                return position;
+            }
+
+        } else if (type == 0x40) {
 
             Position position = new Position(getProtocolName());
             position.setDeviceId(deviceSession.getDeviceId());

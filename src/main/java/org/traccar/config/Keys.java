@@ -1646,6 +1646,40 @@ public final class Keys {
             List.of(KeyType.CONFIG));
 
     /**
+     * Enable server-side Excel report generation for downloads and email attachments. Disabled by default.
+     */
+    public static final ConfigKey<Boolean> REPORT_EXCEL_ENABLED = new BooleanConfigKey(
+            "report.excel.enabled",
+            List.of(KeyType.CONFIG));
+
+    /**
+     * Per-user report token bucket capacity, refilled gradually over one minute.
+     * Applies to authenticated API requests with both from and to query parameters, per server instance.
+     * Set to 0 to disable.
+     */
+    public static final ConfigKey<Integer> REPORT_RATE_LIMIT_MINUTE = new IntegerConfigKey(
+            "report.rateLimit.minute",
+            List.of(KeyType.CONFIG));
+
+    /**
+     * Per-user report token bucket capacity, refilled gradually over one hour.
+     * Applies to authenticated API requests with both from and to query parameters, per server instance.
+     * Set to 0 to disable.
+     */
+    public static final ConfigKey<Integer> REPORT_RATE_LIMIT_HOUR = new IntegerConfigKey(
+            "report.rateLimit.hour",
+            List.of(KeyType.CONFIG));
+
+    /**
+     * Per-user report token bucket capacity, refilled gradually over one day.
+     * Applies to authenticated API requests with both from and to query parameters, per server instance.
+     * Set to 0 to disable.
+     */
+    public static final ConfigKey<Integer> REPORT_RATE_LIMIT_DAY = new IntegerConfigKey(
+            "report.rateLimit.day",
+            List.of(KeyType.CONFIG));
+
+    /**
      * Maximum time period for reports in seconds. Can be useful to prevent users from requesting unreasonably long
      * reports. By default, there is no limit.
      */
@@ -1661,6 +1695,15 @@ public final class Keys {
             "report.maxPositions",
             List.of(KeyType.CONFIG),
             50000);
+
+    /**
+     * Maximum number of rows in a trips or stops report for on-demand geocoding, across all devices.
+     * Larger reports only use stored addresses. Set to 0 to disable report geocoding.
+     */
+    public static final ConfigKey<Integer> REPORT_GEOCODER_LIMIT = new IntegerConfigKey(
+            "report.geocoderLimit",
+            List.of(KeyType.CONFIG),
+            50);
 
     /**
      * Time threshold for fast reports. Fast reports are more efficient, but less accurate and missing some information.
@@ -1799,8 +1842,8 @@ public final class Keys {
             List.of(KeyType.CONFIG, KeyType.DEVICE));
 
     /**
-     * Filter records with fix time in the future. The value is specified in seconds. Records that have fix time more
-     * than the specified number of seconds later than current server time would be filtered out.
+     * Filter records with fix or device time in the future. The value is specified in seconds. Records that have fix
+     * or device time more than the specified number of seconds later than current server time would be filtered out.
      */
     public static final ConfigKey<Long> FILTER_FUTURE = new LongConfigKey(
             "filter.future",
@@ -1808,8 +1851,8 @@ public final class Keys {
             86400L);
 
     /**
-     * Filter records with fix time in the past. The value is specified in seconds. Records that have fix time more
-     * than the specified number of seconds before current server time would be filtered out.
+     * Filter records with fix or device time in the past. The value is specified in seconds. Records that have fix
+     * or device time more than the specified number of seconds before current server time would be filtered out.
      */
     public static final ConfigKey<Long> FILTER_PAST = new LongConfigKey(
             "filter.past",
