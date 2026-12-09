@@ -39,15 +39,16 @@ compartilhamentos).
 | `points` | `tc_points`/`tc_user_point` em banco que já rodou o 6.18.0 | commitado | 1 | 1 (changelog-master) |
 | `docker` | Imagem `docker/Dockerfile.rdm` (fork + traccar-web + JRE jlink) | commitado | 1 | 0 (depende do layout do upstream) |
 | `access-block` | Bloqueio de acesso `rdm.access.*` (inadimplência/contrato) | commitado | 10 | 4 (AsyncSocketServlet, NotificationManager, MediaFilter, UserResource) |
-| `rdm-shares` | Compartilhamentos `/api/rdm/shares` (F1) | commitado | 8 | 2 (UserResource.get, UserResource.remove) |
+| `rdm-shares` | Compartilhamentos `/api/rdm/shares` (F1) | commitado | 9 | 3 (UserResource.get, UserResource.remove, MediaFilter) |
 | `session-origin` | Origem do navegador na sessão criada por GET (token / "entrar como") atrás de proxy | commitado | 2 | 0 |
+| `session-user` | Entrada por token que não autentica (usuário apagado, revogado, truncado) → 401 limpo; "entrar como" de id inexistente → 404 | commitado | 2 | 0 |
 | `repo` | `.gitignore`, lixo histórico versionado, este manifesto e o verificador | commitado | 4 | 1 (.gitignore) |
 
-Total: **13 entradas** (11 features + docker + repo), **10 arquivos do upstream com ganchos**
+Total: **14 entradas** (12 features + docker + repo), **10 arquivos do upstream com ganchos**
 (ProcessingHandler, Event, Keys, NotificatorManager, NotificationManager, NotificationResource,
 UserResource, MediaFilter, MediaManager, AsyncSocketServlet) + `ShareResource` reescrito +
-`changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **44 arquivos só
-nossos**. Âncoras: 47; APIs do upstream vigiadas: 35.
+`changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **47 arquivos só
+nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
 
 ---
 
@@ -218,16 +219,29 @@ nossos**. Âncoras: 47; APIs do upstream vigiadas: 35.
   `super.remove` (apagar o dono apaga os derivados `rdm.share.ownerId` e os links antigos do
   `ShareResource`, com token revogado, cache invalidado e WebSocket derrubado — o mesmo
   `RdmShareService.removeShare` do `DELETE /api/rdm/shares/{id}`; com o dono já inexistente, o DELETE do
-  administrador limpa os órfãos pelo atributo). O `ShareResource` não é tocado.
+  administrador limpa os órfãos pelo atributo). `api/MediaFilter.java` — depois do
+  `checkPermission` do dispositivo, `RdmShareHistoryFilter.isMediaVisible(loginResult.getUser(), path)`
+  (404 se falso). O `ShareResource` não é tocado.
+- **Corte de histórico na mídia** (`/api/media/{uniqueId}/{arquivo}`, regra em
+  `RdmShareHistoryFilter.isMediaVisible`): sem `rdm.share.historyFrom`, nada muda; `device.*`/`icon.*`
+  (foto e ícone do veículo, `DeviceResource.uploadImage`) passam sempre; `yyyyMMddHHmmss.*` — o nome que o
+  `MediaManager.writeFile` dá a toda mídia vinda de aparelho, hora de gravação no servidor no fuso da JVM
+  — passa só do segundo do corte em diante; qualquer outro nome dá 404 (sem data não se prova que é
+  posterior). A data é a de chegada ao servidor: foto da fila do aparelho tirada antes do corte e
+  descarregada depois passa. Não se busca a posição/evento que cita o arquivo (nome só no JSON de
+  `attributes`, sem índice). Mudar o fuso da JVM entre gravar e ler desloca o corte nessa diferença.
 - **Invariantes**: usuário de compartilhamento sempre `readonly`, `deviceReadonly`, `userLimit=0`,
   `deviceLimit=0`; links antigos do `ShareResource` aparecem como `legacy: true`; compartilhamento não
   sobrevive ao dono (o `remove` do `UserResource` precisa continuar chamando `removeOwnerShares`); o
   `RdmShareHistoryFilter` identifica o usuário com o mesmo `LoginService` do `SecurityRequestFilter`
   (mudança no esquema de autenticação do upstream precisa ser espelhada); "toda a frota" depende de
   `Condition.Permission` não considerar gestor (`tc_user_user`).
-- **Testes**: `RdmShareResourceTest`, `RdmShareFiltersTest`, `UserResourceShareTest`.
+- **Testes**: `RdmShareResourceTest`, `RdmShareFiltersTest`, `UserResourceShareTest`, `RdmShareMediaTest`
+  (`testMatchesMediaManagerNaming` grava com o `MediaManager` de verdade e lê o nome: quebra se o
+  upstream mudar o formato).
 - **Conferir no sync**: `@Path` de `PositionResource`/`ReportResource`/`StatisticsResource`, classes de
-  `Condition`, assinatura de `UserResource.get` e `UserResource.remove`, `LoginService.login(...)`.
+  `Condition`, assinatura de `UserResource.get` e `UserResource.remove`, `LoginService.login(...)`,
+  nome de arquivo do `MediaManager.writeFile` e o ramo de dispositivo do `MediaFilter.doFilter`.
 
 ## `session-origin` — Origem do navegador na sessão criada por GET (atrás do proxy do Next)
 
@@ -249,6 +263,33 @@ nossos**. Âncoras: 47; APIs do upstream vigiadas: 35.
   pode ter ficado redundante ou errado).
 - **Conferir no sync**: `SessionHelper` (`ORIGIN_KEY`, `userLogin`, `isSessionOriginValid`), rotas GET do
   `SessionResource` (`?token=` e `{id}`).
+
+## `session-user` — Entrada por token que não autentica / "entrar como" de id inexistente
+
+- **Problema** (achado no deploy dos compartilhamentos, 09/12): `LoginService.login(token)` devolve
+  `LoginResult` com usuário `null` quando o token é íntegro mas o usuário foi apagado (link apagado por
+  `DELETE /api/share/{id}`, dono apagado em cascata), e o `SessionResource.get(token)` passa o `null` ao
+  `SessionHelper.userLogin` → NPE → `ResourceErrorHandler` responde 400 com stack trace
+  (`web.showStackTraces` é `true` por padrão). Os demais tokens que não autenticam (revogado, expirado,
+  usuário desabilitado) davam 401 também com stack trace, e token truncado dava 400
+  (`NegativeArraySizeException` no `CryptoManager.verify`). Mesmo NPE no `GET /api/session/{id}` de
+  administrador para id inexistente (o `checkUser` libera admin sem olhar a linha).
+- **Arquivos nossos**: `api/resource/RdmSessionUserFilter.java` (`@Provider`, `Priorities.USER`). Em
+  `GET /api/session?token=`, chama o mesmo `LoginService.login(token)` antes do recurso: sem usuário ou
+  com exceção de credencial/formato → `abortWith(401)` sem corpo (o `abortWith` não passa pelo
+  `ResourceErrorHandler`; o Jetty põe a página de erro padrão, sem stack trace); token bom ou
+  `StorageException` → segue para o recurso. Em `GET /api/session/{id}`: alvo inexistente e quem pede é
+  administrador → 404; não administrador segue para o `checkUser` (404 revelaria quais ids existem).
+- **Ganchos no upstream**: nenhum. O comportamento geral do `ResourceErrorHandler` não muda.
+- **Outros caminhos de token, conferidos (sem NPE, não mexidos)**: `Authorization: Bearer`
+  (`SecurityRequestFilter` checa `getUser() != null` → 401, com stack trace no corpo pelo mapper);
+  WebSocket `?token=` (`AsyncSocketServlet` devolve `null` no creator → sem upgrade, HTTP 200 vazio, igual
+  ao token revogado; token truncado no WS dá 500); MCP (`McpAuthFilter` checa); mídia e sessão por cookie
+  de usuário apagado → 401.
+- **Testes**: `RdmSessionUserFilterTest` (inclui `testUpstreamOrphanTokenHasNoUser`, que documenta o
+  contrato do upstream do qual o filtro depende, e `testBearerOrphanTokenIsUnauthorized`).
+- **Conferir no sync**: `SessionResource.get(...)`, `LoginService.login(String token)`,
+  `SessionHelper.userLogin`. Se o upstream corrigir o NPE, o filtro vira redundante (não conflita).
 
 ## `repo` — arquivos auxiliares
 
@@ -287,6 +328,7 @@ CUSTOM :: docker :: commitado :: Dockerfile.rdm
 CUSTOM :: access-block :: commitado :: Bloqueio de acesso rdm.access.*
 CUSTOM :: rdm-shares :: commitado :: Compartilhamentos /api/rdm/shares (F1)
 CUSTOM :: session-origin :: commitado :: Origem do navegador na sessão criada por GET (proxy)
+CUSTOM :: session-user :: commitado :: Token que não autentica → 401 limpo; entrar como inexistente → 404
 CUSTOM :: repo :: commitado :: Arquivos auxiliares do repo
 
 OWN :: ancora :: src/main/java/org/traccar/handler/events/AnchorExitEventHandler.java
@@ -325,8 +367,11 @@ OWN :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareHistoryFilte
 OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/RdmShareResourceTest.java
 OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/RdmShareFiltersTest.java
 OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/UserResourceShareTest.java
+OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/RdmShareMediaTest.java
 OWN :: session-origin :: src/main/java/org/traccar/api/resource/RdmSessionOriginFilter.java
 OWN :: session-origin :: src/test/java/org/traccar/api/resource/RdmSessionOriginFilterTest.java
+OWN :: session-user :: src/main/java/org/traccar/api/resource/RdmSessionUserFilter.java
+OWN :: session-user :: src/test/java/org/traccar/api/resource/RdmSessionUserFilterTest.java
 OWN :: repo :: traccar.xml
 OWN :: repo :: logs/traccar.log
 OWN :: repo :: RDM-CUSTOMIZATIONS.md
@@ -377,7 +422,9 @@ ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: RdmShareService\.hideShares\(storage, conditions, hideShares\) :: esconde usuários de share
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: shareService\.removeOwnerShares\(request, getUserId\(\), id, user\) :: remove do dono apaga os compartilhamentos
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareHistoryFilter.java :: ^@PreMatching :: corte de histórico antes do roteamento
+ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/MediaFilter.java :: RdmShareHistoryFilter\.isMediaVisible\(loginResult\.getUser\(\), path\) :: corte de histórico na mídia
 ANCHOR :: session-origin :: src/main/java/org/traccar/api/resource/RdmSessionOriginFilter.java :: SessionHelper\.ORIGIN_KEY, origin :: grava a origem na chave lida pelo upstream
+ANCHOR :: session-user :: src/main/java/org/traccar/api/resource/RdmSessionUserFilter.java :: loginService\.login\(token\) :: mesmo login do SessionResource antes do recurso
 ANCHOR :: repo :: .gitignore :: ^local-test\.xml$ :: config local fora do git
 
 WATCH :: ancora :: src/main/java/org/traccar/handler/events/BasePositionEventHandler.java :: (public|protected).*onPosition\( :: contrato da base da Âncora
@@ -412,9 +459,12 @@ WATCH :: rdm-shares :: src/main/java/org/traccar/api/resource/ReportResource.jav
 WATCH :: rdm-shares :: src/main/java/org/traccar/api/resource/StatisticsResource.java :: ^@Path\( :: corte de histórico por caminho
 WATCH :: rdm-shares :: src/main/java/org/traccar/storage/query/Condition.java :: class \w+ (extends|implements) :: condições usadas pelo filtro de shares
 WATCH :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: public Stream<User> get\( :: GET /users com includeShares
+WATCH :: rdm-shares :: src/main/java/org/traccar/database/MediaManager.java :: (ofPattern\(|String name = ) :: nome com data que o corte de histórico da mídia lê
 WATCH :: session-origin :: src/main/java/org/traccar/helper/SessionHelper.java :: (ORIGIN_KEY =|HttpHeaderNames\.(ORIGIN|HOST)|sessionOrigin\.equals|equalsIgnoreCase) :: regra de origem que o filtro complementa
 WATCH :: session-origin :: src/main/java/org/traccar/api/resource/SessionResource.java :: public User get\( :: GET ?token= e "entrar como"
 WATCH :: session-origin :: src/main/java/org/traccar/api/security/LoginService.java :: isSessionOriginValid :: onde a regra é aplicada
+WATCH :: session-user :: src/main/java/org/traccar/api/resource/SessionResource.java :: (public User get\(|SessionHelper\.userLogin\() :: login por token e entrar como
+WATCH :: session-user :: src/main/java/org/traccar/api/security/LoginService.java :: (public LoginResult login\(String token\)|return new LoginResult\(user, tokenData) :: usuário null no token órfão
 
 ACCEPT :: schema-inplace:changelog-6.18.0@23572f1c :: 2026-12-08 tc_points/tc_user_point enfiados no 6.18.0 pelo upstream; compensado por changelog-rdm-points.xml
 ACCEPT :: schema-inplace:changelog-4.0-clean@1b1664b8 :: 2026-12-08 4.0-clean nasce com BIGINT em tc_positions/tc_events; só banco novo, bancos existentes cobertos por changelog-rdm-bigint-positions.xml

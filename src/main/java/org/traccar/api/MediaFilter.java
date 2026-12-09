@@ -18,6 +18,7 @@ package org.traccar.api;
 
 import com.google.inject.Provider;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import org.traccar.api.resource.RdmShareHistoryFilter;
 import org.traccar.api.security.AccessBlockService;
 import org.traccar.api.security.LoginResult;
 import org.traccar.api.security.LoginService;
@@ -109,6 +110,11 @@ public class MediaFilter implements Filter {
                             new Columns.All(), new Condition.Equals("uniqueId", parts[1])));
                     if (device != null) {
                         permissionsService.checkPermission(Device.class, userId, device.getId());
+                        // RDM: corte de histórico do compartilhamento (rdm.share.historyFrom)
+                        if (!RdmShareHistoryFilter.isMediaVisible(loginResult.getUser(), path)) {
+                            httpResponse.sendError(HttpServletResponse.SC_NOT_FOUND);
+                            return;
+                        }
                         chain.doFilter(request, response);
                         return;
                     }
