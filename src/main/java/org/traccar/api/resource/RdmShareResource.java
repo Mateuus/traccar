@@ -23,14 +23,12 @@ import org.traccar.api.security.ServiceAccountUser;
 import org.traccar.api.security.ShareAttributes;
 import org.traccar.api.signature.TokenManager;
 import org.traccar.api.signature.TokenPurpose;
-import org.traccar.broadcast.BroadcastService;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.helper.DateUtil;
 import org.traccar.helper.LogAction;
 import org.traccar.model.Device;
 import org.traccar.model.ObjectOperation;
-import org.traccar.model.RevokedToken;
 import org.traccar.model.User;
 import org.traccar.session.cache.CacheManager;
 import org.traccar.storage.DatabaseStorage;
@@ -111,13 +109,7 @@ public class RdmShareResource extends BaseResource {
     private CacheManager cacheManager;
 
     @Inject
-    private BroadcastService broadcastService;
-
-    @Inject
     private RdmShareService shareService;
-
-    @Inject
-    private AccessBlockService accessBlockService;
 
     @Inject
     private LogAction actionLogger;
@@ -633,30 +625,13 @@ public class RdmShareResource extends BaseResource {
         if (!ShareAttributes.isLink(share)) {
             throw badRequest("Only link shares have a token");
         }
-        revokeToken(share);
+        shareService.revokeToken(share);
         issueToken(share);
         storage.updateObject(share, new Request(
                 new Columns.Include("attributes"), new Condition.Equals("id", share.getId())));
         cacheManager.invalidateObject(true, User.class, share.getId(), ObjectOperation.UPDATE);
         actionLogger.edit(request, getUserId(), share);
         return toInfo(share, false);
-    }
-
-    private void revokeToken(User share) throws Exception {
-        Object value = share.getAttributes().get(ShareAttributes.KEY_TOKEN_ID);
-        long tokenId = 0;
-        if (value instanceof Number number) {
-            tokenId = number.longValue();
-        } else if (share.getString(ShareAttributes.KEY_TOKEN) != null) {
-            tokenId = tokenManager.decodeToken(share.getString(ShareAttributes.KEY_TOKEN)).getId();
-        }
-        if (tokenId != 0 && storage.getObject(RevokedToken.class, new Request(
-                new Columns.All(), new Condition.Equals("id", tokenId))) == null) {
-            RevokedToken revokedToken = new RevokedToken();
-            revokedToken.setId(tokenId);
-            storage.addObject(revokedToken, new Request(new Columns.Include("id")));
-            broadcastService.invalidateObject(true, RevokedToken.class, tokenId, ObjectOperation.ADD);
-        }
     }
 
     /** Revoga: apaga o usuário (permissões caem junto), derruba sessões e WebSockets. */
@@ -671,14 +646,7 @@ public class RdmShareResource extends BaseResource {
         if (!own) {
             throw notFound();
         }
-        if (ShareAttributes.isLink(share)) {
-            revokeToken(share);
-        }
-        storage.removeObject(User.class, new Request(new Condition.Equals("id", id)));
-        cacheManager.invalidateObject(true, User.class, id, ObjectOperation.DELETE);
-        accessBlockService.userUpdated(id);
-        shareService.forget(id);
-        actionLogger.remove(request, getUserId(), User.class, id);
+        shareService.removeShare(request, getUserId(), share);
         return Response.noContent().build();
     }
 

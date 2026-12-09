@@ -96,6 +96,9 @@ public class UserResource extends BaseObjectResource<User> {
     @Inject
     private AccessBlockService accessBlockService;
 
+    @Inject
+    private RdmShareService shareService;
+
     @Context
     private HttpServletRequest request;
 
@@ -240,6 +243,7 @@ public class UserResource extends BaseObjectResource<User> {
 
         Response response = super.remove(id);
         accessBlockService.userUpdated(id); // RDM: subcontas e links deixam de herdar o bloqueio dele
+        shareService.removeOwnerShares(request, getUserId(), id, user); // RDM: compartilhamentos saem junto
 
         /*
          * Acréscimo da RDM: a foto de perfil sai junto com a conta.

@@ -17,13 +17,18 @@ package org.traccar.api.security;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.traccar.api.signature.TokenManager;
 import org.traccar.broadcast.BroadcastInterface;
 import org.traccar.broadcast.BroadcastService;
+import org.traccar.helper.LogAction;
 import org.traccar.model.BaseModel;
 import org.traccar.model.Device;
 import org.traccar.model.Group;
+import org.traccar.model.ObjectOperation;
 import org.traccar.model.Permission;
+import org.traccar.model.RevokedToken;
 import org.traccar.model.User;
+import org.traccar.session.cache.CacheManager;
 import org.traccar.storage.DatabaseStorage;
 import org.traccar.storage.Storage;
 import org.traccar.storage.StorageException;
@@ -34,6 +39,7 @@ import org.traccar.storage.query.Request;
 import jakarta.inject.Inject;
 import jakarta.inject.Provider;
 import jakarta.inject.Singleton;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
@@ -78,6 +84,10 @@ public class RdmShareService implements BroadcastInterface {
     private final Storage storage;
     private final BroadcastService broadcastService;
     private final Provider<PermissionsService> permissionsServiceProvider;
+    private final TokenManager tokenManager;
+    private final CacheManager cacheManager;
+    private final AccessBlockService accessBlockService;
+    private final LogAction actionLogger;
     private final Map<Long, Long> lastReconcile = new ConcurrentHashMap<>();
     private final Map<Long, Long> lastAccess = new ConcurrentHashMap<>();
 
@@ -86,10 +96,15 @@ public class RdmShareService implements BroadcastInterface {
     @Inject
     public RdmShareService(
             Storage storage, BroadcastService broadcastService,
-            Provider<PermissionsService> permissionsServiceProvider) {
+            Provider<PermissionsService> permissionsServiceProvider, TokenManager tokenManager,
+            CacheManager cacheManager, AccessBlockService accessBlockService, LogAction actionLogger) {
         this.storage = storage;
         this.broadcastService = broadcastService;
         this.permissionsServiceProvider = permissionsServiceProvider;
+        this.tokenManager = tokenManager;
+        this.cacheManager = cacheManager;
+        this.accessBlockService = accessBlockService;
+        this.actionLogger = actionLogger;
         broadcastService.registerListener(this);
     }
 
@@ -315,6 +330,81 @@ public class RdmShareService implements BroadcastInterface {
     public void forget(long shareId) {
         lastReconcile.remove(shareId);
         lastAccess.remove(shareId);
+    }
+
+    /** Revoga o token do link (sessões e WebSockets abertos com ele caem). */
+    public void revokeToken(User share) throws Exception {
+        Object value = share.getAttributes().get(ShareAttributes.KEY_TOKEN_ID);
+        long tokenId = 0;
+        if (value instanceof Number number) {
+            tokenId = number.longValue();
+        } else if (share.getString(ShareAttributes.KEY_TOKEN) != null) {
+            tokenId = tokenManager.decodeToken(share.getString(ShareAttributes.KEY_TOKEN)).getId();
+        }
+        if (tokenId != 0 && storage.getObject(RevokedToken.class, new Request(
+                new Columns.All(), new Condition.Equals("id", tokenId))) == null) {
+            RevokedToken revokedToken = new RevokedToken();
+            revokedToken.setId(tokenId);
+            storage.addObject(revokedToken, new Request(new Columns.Include("id")));
+            broadcastService.invalidateObject(true, RevokedToken.class, tokenId, ObjectOperation.ADD);
+        }
+    }
+
+    /**
+     * Apaga um compartilhamento (novo ou link antigo do {@code ShareResource}): revoga o token do link,
+     * apaga o usuário (as permissões caem junto), derruba sessões e WebSockets e registra a ação em
+     * nome de {@code actorId}. Não confere permissão: quem chama já conferiu.
+     */
+    public void removeShare(HttpServletRequest request, long actorId, User share) throws Exception {
+        if (ShareAttributes.isLink(share)) {
+            revokeToken(share);
+        }
+        storage.removeObject(User.class, new Request(new Condition.Equals("id", share.getId())));
+        cacheManager.invalidateObject(true, User.class, share.getId(), ObjectOperation.DELETE);
+        accessBlockService.userUpdated(share.getId());
+        forget(share.getId());
+        actionLogger.remove(request, actorId, User.class, share.getId());
+    }
+
+    /**
+     * Cascata do {@code DELETE /api/users/{id}}: apaga os compartilhamentos do dono que acabou de sair
+     * ({@code rdm.share.ownerId}, link e login, e os links antigos do {@code ShareResource}, achados
+     * pelo e-mail-chave). Sem isso o derivado ficava órfão no banco, com as permissões de veículo
+     * copiadas do dono e o link ainda válido.
+     *
+     * <p>Roda depois da exclusão do dono, que já passou pela checagem de permissão (administrador,
+     * gestor do dono ou ele mesmo); os derivados não são geridos por ninguém, por isso não há checagem
+     * aqui. {@code owner} é a linha lida antes da exclusão — {@code null} se não existia, e aí só os
+     * derivados pelo atributo saem (assim o administrador limpa órfãos antigos repetindo o DELETE do
+     * dono). Nunca lança: a conta do dono já foi apagada, e erro aqui devolveria falha para uma
+     * exclusão que deu certo; cada falha vai para o log.
+     *
+     * @return ids dos compartilhamentos apagados
+     */
+    public List<Long> removeOwnerShares(HttpServletRequest request, long actorId, long ownerId, User owner) {
+        var removed = new ArrayList<Long>();
+        if (ownerId <= 0) {
+            return removed;
+        }
+        var shares = new ArrayList<User>();
+        try {
+            shares.addAll(findShares(ownerId));
+            if (owner != null && owner.getId() == ownerId) {
+                shares.addAll(findLegacyShares(owner));
+            }
+        } catch (StorageException e) {
+            LOGGER.warn("Owner shares lookup failed for user {}", ownerId, e);
+            return removed;
+        }
+        for (User share : shares) {
+            try {
+                removeShare(request, actorId, share);
+                removed.add(share.getId());
+            } catch (Exception e) {
+                LOGGER.warn("Owner share remove failed for user {}", share.getId(), e);
+            }
+        }
+        return removed;
     }
 
     /**

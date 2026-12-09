@@ -10,7 +10,9 @@ Manifesto de tudo o que o fork `Mateuus/traccar` (branch `rdm-mod` = `master`) t
    que vigiamos e arquivos que são nossos.
 
 Levantado em 2026-12-08 a partir de `git diff upstream/master...rdm-mod` (HEAD `b80090c86`, upstream
-`87e0be5e1`, v6.18.1+) **mais o WIP não commitado** (bloqueio de acesso e compartilhamentos F1).
+`87e0be5e1`, v6.18.1+) **mais o WIP não commitado** (bloqueio de acesso e compartilhamentos F1),
+commitados depois em `3c70061a4`; última revisão 2026-12-09 (cascata do `DELETE /api/users/{id}` nos
+compartilhamentos).
 
 ## Regras
 
@@ -36,8 +38,8 @@ Levantado em 2026-12-08 a partir de `git diff upstream/master...rdm-mod` (HEAD `
 | `bigint` | `BIGINT` em `tc_positions.id`, `tc_events.id/positionid`, `tc_actions.id` | commitado | 1 | 1 (changelog-master) |
 | `points` | `tc_points`/`tc_user_point` em banco que já rodou o 6.18.0 | commitado | 1 | 1 (changelog-master) |
 | `docker` | Imagem `docker/Dockerfile.rdm` (fork + traccar-web + JRE jlink) | commitado | 1 | 0 (depende do layout do upstream) |
-| `access-block` | Bloqueio de acesso `rdm.access.*` (inadimplência/contrato) | **WIP** | 10 | 4 (AsyncSocketServlet, NotificationManager, MediaFilter, UserResource) |
-| `rdm-shares` | Compartilhamentos `/api/rdm/shares` (F1) | **WIP** | 8 | 1 (UserResource.get) |
+| `access-block` | Bloqueio de acesso `rdm.access.*` (inadimplência/contrato) | commitado | 10 | 4 (AsyncSocketServlet, NotificationManager, MediaFilter, UserResource) |
+| `rdm-shares` | Compartilhamentos `/api/rdm/shares` (F1) | commitado | 8 | 2 (UserResource.get, UserResource.remove) |
 | `session-origin` | Origem do navegador na sessão criada por GET (token / "entrar como") atrás de proxy | commitado | 2 | 0 |
 | `repo` | `.gitignore`, lixo histórico versionado, este manifesto e o verificador | commitado | 4 | 1 (.gitignore) |
 
@@ -45,7 +47,7 @@ Total: **13 entradas** (11 features + docker + repo), **10 arquivos do upstream 
 (ProcessingHandler, Event, Keys, NotificatorManager, NotificationManager, NotificationResource,
 UserResource, MediaFilter, MediaManager, AsyncSocketServlet) + `ShareResource` reescrito +
 `changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **44 arquivos só
-nossos** (com o WIP; sem ele, 12 e 24). Âncoras: 46; APIs do upstream vigiadas: 35.
+nossos**. Âncoras: 47; APIs do upstream vigiadas: 35.
 
 ---
 
@@ -180,7 +182,7 @@ nossos** (com o WIP; sem ele, 12 e 24). Âncoras: 46; APIs do upstream vigiadas:
   java module") e usa Temurin 25; o `Dockerfile.rdm` ainda tem `java.se,jdk.charsets,jdk.crypto.ec,jdk.unsupported`
   em Temurin 21. O verificador compara as listas a cada execução.
 
-## `access-block` — Bloqueio de acesso `rdm.access.*` (WIP, não commitado)
+## `access-block` — Bloqueio de acesso `rdm.access.*`
 
 - **Plano**: `Docs/Plano-Bloqueio-Acesso.md` §4.2 (fora do repo).
 - **Arquivos nossos**: `api/security/AccessBlockService.java` (decisão + cache 5 min + cascata
@@ -203,7 +205,7 @@ nossos** (com o WIP; sem ele, 12 e 24). Âncoras: 46; APIs do upstream vigiadas:
 - **Conferir no sync**: construtor de `AsyncSocket` e `UserPrincipal`, interface `UpdateListener`,
   `SessionHelper`, `LoginService.login(...)`, `@Priority` do `SecurityRequestFilter`, `packages(...)` do `ApiResourceConfig`.
 
-## `rdm-shares` — Compartilhamentos `/api/rdm/shares` (F1, WIP, não commitado)
+## `rdm-shares` — Compartilhamentos `/api/rdm/shares` (F1)
 
 - **Plano**: `Docs/Plano-Compartilhamentos.md` §4 (fora do repo).
 - **Arquivos nossos**: `api/resource/RdmShareResource.java`, `api/security/RdmShareService.java`,
@@ -211,15 +213,21 @@ nossos** (com o WIP; sem ele, 12 e 24). Âncoras: 46; APIs do upstream vigiadas:
   (`Priorities.USER + 200`), `api/resource/RdmShareHistoryFilter.java` (`@PreMatching`, corta `from`/`to`
   de `positions`, `reports`, `statistics`).
 - **Ganchos no upstream**: `api/resource/UserResource.java` — parâmetro `includeShares` no `get` +
-  `RdmShareService.hideShares(...)` + filtro em Java antes do retorno. O `ShareResource` não é tocado.
+  `RdmShareService.hideShares(...)` + filtro em Java antes do retorno; no `remove`, campo `@Inject
+  RdmShareService` + 1 linha `shareService.removeOwnerShares(request, getUserId(), id, user)` depois do
+  `super.remove` (apagar o dono apaga os derivados `rdm.share.ownerId` e os links antigos do
+  `ShareResource`, com token revogado, cache invalidado e WebSocket derrubado — o mesmo
+  `RdmShareService.removeShare` do `DELETE /api/rdm/shares/{id}`; com o dono já inexistente, o DELETE do
+  administrador limpa os órfãos pelo atributo). O `ShareResource` não é tocado.
 - **Invariantes**: usuário de compartilhamento sempre `readonly`, `deviceReadonly`, `userLimit=0`,
-  `deviceLimit=0`; links antigos do `ShareResource` aparecem como `legacy: true`; o
+  `deviceLimit=0`; links antigos do `ShareResource` aparecem como `legacy: true`; compartilhamento não
+  sobrevive ao dono (o `remove` do `UserResource` precisa continuar chamando `removeOwnerShares`); o
   `RdmShareHistoryFilter` identifica o usuário com o mesmo `LoginService` do `SecurityRequestFilter`
   (mudança no esquema de autenticação do upstream precisa ser espelhada); "toda a frota" depende de
   `Condition.Permission` não considerar gestor (`tc_user_user`).
 - **Testes**: `RdmShareResourceTest`, `RdmShareFiltersTest`, `UserResourceShareTest`.
 - **Conferir no sync**: `@Path` de `PositionResource`/`ReportResource`/`StatisticsResource`, classes de
-  `Condition`, assinatura de `UserResource.get`, `LoginService.login(...)`.
+  `Condition`, assinatura de `UserResource.get` e `UserResource.remove`, `LoginService.login(...)`.
 
 ## `session-origin` — Origem do navegador na sessão criada por GET (atrás do proxy do Next)
 
@@ -276,8 +284,8 @@ CUSTOM :: metrics :: commitado :: /api/metrics
 CUSTOM :: bigint :: commitado :: BIGINT em positions/events/actions
 CUSTOM :: points :: commitado :: changelog-rdm-points
 CUSTOM :: docker :: commitado :: Dockerfile.rdm
-CUSTOM :: access-block :: wip :: Bloqueio de acesso rdm.access.*
-CUSTOM :: rdm-shares :: wip :: Compartilhamentos /api/rdm/shares (F1)
+CUSTOM :: access-block :: commitado :: Bloqueio de acesso rdm.access.*
+CUSTOM :: rdm-shares :: commitado :: Compartilhamentos /api/rdm/shares (F1)
 CUSTOM :: session-origin :: commitado :: Origem do navegador na sessão criada por GET (proxy)
 CUSTOM :: repo :: commitado :: Arquivos auxiliares do repo
 
@@ -367,6 +375,7 @@ ANCHOR :: access-block :: src/main/java/org/traccar/api/resource/AccessBlockFilt
 ANCHOR :: access-block :: src/main/java/org/traccar/api/AccessBlockSocket.java :: extends AsyncSocket :: socket derivado
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: @QueryParam\("includeShares"\) boolean includeShares :: parâmetro do GET /users
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: RdmShareService\.hideShares\(storage, conditions, hideShares\) :: esconde usuários de share
+ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: shareService\.removeOwnerShares\(request, getUserId\(\), id, user\) :: remove do dono apaga os compartilhamentos
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareHistoryFilter.java :: ^@PreMatching :: corte de histórico antes do roteamento
 ANCHOR :: session-origin :: src/main/java/org/traccar/api/resource/RdmSessionOriginFilter.java :: SessionHelper\.ORIGIN_KEY, origin :: grava a origem na chave lida pelo upstream
 ANCHOR :: repo :: .gitignore :: ^local-test\.xml$ :: config local fora do git

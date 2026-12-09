@@ -84,7 +84,6 @@ public class RdmShareResourceTest {
     @BeforeEach
     public void setUp() throws Exception {
         storage = new MemoryStorage();
-        shareService = new RdmShareService(storage, mock(BroadcastService.class), () -> new PermissionsService(storage));
         accessBlockService = new AccessBlockService(storage, () -> new PermissionsService(storage));
 
         tokenManager = mock(TokenManager.class);
@@ -97,6 +96,10 @@ public class RdmShareResourceTest {
             when(data.getId()).thenReturn(Long.parseLong(token.substring("token-".length())));
             return data;
         });
+
+        shareService = new RdmShareService(
+                storage, mock(BroadcastService.class), () -> new PermissionsService(storage), tokenManager,
+                mock(CacheManager.class), accessBlockService, mock(LogAction.class));
 
         config = mock(Config.class);
         when(config.getBoolean(Keys.WEB_SHARE_DEVICE_COMMANDS)).thenReturn(true);
