@@ -2,22 +2,37 @@ package org.traccar.api.resource;
 
 import org.junit.jupiter.api.Test;
 import org.traccar.api.security.AccessAttributes;
+import org.traccar.api.security.RdmShareService;
 import org.traccar.api.security.ShareAttributes;
+import org.traccar.api.security.UserPrincipal;
+import org.traccar.api.security.UserSecurityContext;
+import org.traccar.model.Event;
 import org.traccar.model.User;
 
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.container.ContainerResponseContext;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriBuilder;
+import jakarta.ws.rs.core.UriInfo;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Trava do derivado (RdmShareGuardFilter) e corte de histórico (RdmShareHistoryFilter). */
 public class RdmShareFiltersTest {
@@ -57,6 +72,54 @@ public class RdmShareFiltersTest {
         assertEquals("abc", RdmShareGuardFilter.linkTokenResponse(user, 42L).getEntity());
         assertEquals(403, RdmShareGuardFilter.linkTokenResponse(user, 7L).getStatus());
         assertEquals(403, RdmShareGuardFilter.linkTokenResponse(user, null).getStatus());
+    }
+
+    @Test
+    public void testErrorResponsesHaveBody() {
+        // sem entidade, o Jersey chama sendError e o Jetty responde HTML repetindo a URI (?token=)
+        for (Response.Status status : List.of(
+                Response.Status.UNAUTHORIZED, Response.Status.NOT_FOUND, Response.Status.SERVICE_UNAVAILABLE)) {
+            Response response = RdmShareGuardFilter.errorResponse(status);
+            assertEquals(status.getStatusCode(), response.getStatus());
+            assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+            assertEquals(Map.of("error", status.name()), response.getEntity());
+        }
+        // contrato do painel: 403 SHARE_FORBIDDEN, mesmo JSON de antes
+        Response forbidden = RdmShareGuardFilter.forbiddenResponse();
+        assertEquals(403, forbidden.getStatus());
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, forbidden.getMediaType());
+        assertEquals(Map.of("error", "SHARE_FORBIDDEN"), forbidden.getEntity());
+    }
+
+    @Test
+    public void testEventBeforeCutIsNotFoundWithBody() throws Exception {
+        User user = new User();
+        user.setId(5);
+        user.set(ShareAttributes.KEY_OWNER, 2L);
+        user.set(ShareAttributes.KEY_HISTORY_FROM, "2026-12-01T00:00:00Z");
+        var shareService = mock(RdmShareService.class);
+        when(shareService.getRequestUser(5L)).thenReturn(user);
+        var filter = new RdmShareGuardFilter();
+        var field = RdmShareGuardFilter.class.getDeclaredField("shareService");
+        field.setAccessible(true);
+        field.set(filter, shareService);
+
+        var request = mock(ContainerRequestContext.class);
+        var uriInfo = mock(UriInfo.class);
+        when(request.getMethod()).thenReturn("GET");
+        when(request.getUriInfo()).thenReturn(uriInfo);
+        when(uriInfo.getPath()).thenReturn("events/9");
+        when(request.getSecurityContext()).thenReturn(new UserSecurityContext(new UserPrincipal(5L, null, null)));
+        Event event = new Event();
+        event.setEventTime(new Date(ShareAttributes.parseDate("2026-11-30T00:00:00Z").getTime()));
+        var response = mock(ContainerResponseContext.class);
+        when(response.getStatus()).thenReturn(200);
+        when(response.getEntity()).thenReturn(event);
+
+        filter.filter(request, response);
+        verify(response).setStatus(404);
+        // corpo próprio: com entidade nula o Jetty responderia a página HTML de erro
+        verify(response).setEntity(eq(Map.of("error", "NOT_FOUND")), any(), eq(MediaType.APPLICATION_JSON_TYPE));
     }
 
     @Test

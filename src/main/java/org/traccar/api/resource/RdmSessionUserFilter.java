@@ -54,15 +54,21 @@ import java.security.GeneralSecurityException;
  *
  * <p>Aqui o mesmo {@code LoginService} decide antes do recurso, só nessa rota. Token que não
  * autentica (usuário apagado, revogado, expirado, usuário desabilitado, token truncado/ilegível)
- * vira 401 sem corpo: o recurso já respondia 401 aos inválidos, mas pelo {@code ResourceErrorHandler},
- * que com {@code web.showStackTraces} (padrão {@code true}) põe o stack trace no corpo, e o token
- * truncado (link cortado no WhatsApp) dava 400 com {@code NegativeArraySizeException}. Token bom
- * segue para o recurso; erro de banco também (não é credencial ruim, não vira 401).
+ * vira 401 com corpo curto {@code {"error":"UNAUTHORIZED"}}: o recurso já respondia 401 aos
+ * inválidos, mas pelo {@code ResourceErrorHandler}, que com {@code web.showStackTraces} (padrão
+ * {@code true}) põe o stack trace no corpo, e o token truncado (link cortado no WhatsApp) dava 400
+ * com {@code NegativeArraySizeException}. Token bom segue para o recurso; erro de banco também (não
+ * é credencial ruim, não vira 401).
+ *
+ * <p>O corpo é obrigatório: sem entidade, o Jersey chama {@code sendError} e o Jetty responde a
+ * página HTML de erro, que repete a URI com o {@code ?token=} do link (ver
+ * {@link RdmShareGuardFilter#errorResponse(Response.Status, String)}).
  *
  * <p>O mesmo NPE existe no "entrar como" ({@code GET /api/session/{id}}) de um id que não existe: o
  * {@code checkUser} libera o administrador sem olhar a linha e o {@code userLogin} recebe
- * {@code null}. Para administrador, vira 404. Para os demais nada muda (o upstream recusa no
- * {@code checkUser}; responder 404 só para id inexistente revelaria quais ids existem).
+ * {@code null}. Para administrador, vira 404 ({@code {"error":"NOT_FOUND"}}). Para os demais nada
+ * muda (o upstream recusa no {@code checkUser}; responder 404 só para id inexistente revelaria quais
+ * ids existem).
  *
  * <p>Os outros caminhos de token já tratam usuário ausente: {@code Authorization: Bearer}
  * ({@code SecurityRequestFilter}, 401), WebSocket {@code ?token=} ({@code AsyncSocketServlet}, recusa
@@ -92,7 +98,7 @@ public class RdmSessionUserFilter implements ContainerRequestFilter {
         if (path.equals("session")) {
             String token = requestContext.getUriInfo().getQueryParameters().getFirst("token");
             if (token != null && !authenticates(token)) {
-                requestContext.abortWith(Response.status(Response.Status.UNAUTHORIZED).build());
+                requestContext.abortWith(RdmShareGuardFilter.errorResponse(Response.Status.UNAUTHORIZED));
             }
         } else if (RdmSessionOriginFilter.isImpersonation("GET", path)
                 && requestContext.getSecurityContext().getUserPrincipal() instanceof UserPrincipal principal) {
@@ -103,7 +109,7 @@ public class RdmSessionUserFilter implements ContainerRequestFilter {
                 return; // o recurso responde do jeito dele
             }
             if (isMissingUser(targetId) && accessBlockService.isAdministrator(principal.getUserId())) {
-                requestContext.abortWith(Response.status(Response.Status.NOT_FOUND).build());
+                requestContext.abortWith(RdmShareGuardFilter.errorResponse(Response.Status.NOT_FOUND));
             }
         }
     }

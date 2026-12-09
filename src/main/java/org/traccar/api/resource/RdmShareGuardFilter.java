@@ -116,9 +116,27 @@ public class RdmShareGuardFilter implements ContainerRequestFilter, ContainerRes
     }
 
     static Response forbiddenResponse() {
+        return errorResponse(Response.Status.FORBIDDEN, ERROR);
+    }
+
+    /**
+     * Erro dos filtros RDM com corpo próprio, {@code {"error":"<código>"}}. Nunca responder erro sem
+     * entidade: o Jersey chama {@code sendError} para status &ge; 400 sem corpo, e o Jetty devolve a
+     * página HTML de erro padrão, que repete a URI da requisição, inclusive o {@code ?token=} do link.
+     */
+    static Response errorResponse(Response.Status status, String error) {
+        return Response.status(status).type(MediaType.APPLICATION_JSON_TYPE).entity(errorBody(error)).build();
+    }
+
+    /** O mesmo, com o nome do status como código ({@code UNAUTHORIZED}, {@code NOT_FOUND}…). */
+    static Response errorResponse(Response.Status status) {
+        return errorResponse(status, status.name());
+    }
+
+    static Map<String, Object> errorBody(String error) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("error", ERROR);
-        return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON_TYPE).entity(body).build();
+        body.put("error", error);
+        return body;
     }
 
     /** Só devolve o token do link para quem entrou COM ele (o id confere); o resto recebe 403. */
@@ -193,7 +211,8 @@ public class RdmShareGuardFilter implements ContainerRequestFilter, ContainerRes
         } else if (path.startsWith("events/") && entity instanceof Event event
                 && event.getEventTime() != null && event.getEventTime().before(historyFrom)) {
             responseContext.setStatus(Response.Status.NOT_FOUND.getStatusCode());
-            responseContext.setEntity(null);
+            responseContext.setEntity(errorBody(Response.Status.NOT_FOUND.name()),
+                    responseContext.getEntityAnnotations(), MediaType.APPLICATION_JSON_TYPE);
         }
     }
 

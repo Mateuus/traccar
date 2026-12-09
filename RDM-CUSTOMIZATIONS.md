@@ -276,10 +276,18 @@ nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
   administrador para id inexistente (o `checkUser` libera admin sem olhar a linha).
 - **Arquivos nossos**: `api/resource/RdmSessionUserFilter.java` (`@Provider`, `Priorities.USER`). Em
   `GET /api/session?token=`, chama o mesmo `LoginService.login(token)` antes do recurso: sem usuário ou
-  com exceção de credencial/formato → `abortWith(401)` sem corpo (o `abortWith` não passa pelo
-  `ResourceErrorHandler`; o Jetty põe a página de erro padrão, sem stack trace); token bom ou
-  `StorageException` → segue para o recurso. Em `GET /api/session/{id}`: alvo inexistente e quem pede é
-  administrador → 404; não administrador segue para o `checkUser` (404 revelaria quais ids existem).
+  com exceção de credencial/formato → `abortWith(401)` com `{"error":"UNAUTHORIZED"}` (o `abortWith` não
+  passa pelo `ResourceErrorHandler`, então sem stack trace); token bom ou `StorageException` → segue para
+  o recurso. Em `GET /api/session/{id}`: alvo inexistente e quem pede é administrador → 404
+  `{"error":"NOT_FOUND"}`; não administrador segue para o `checkUser` (404 revelaria quais ids existem).
+- **Corpo obrigatório nos erros dos filtros RDM** (09/12): resposta de erro sem entidade faz o Jersey
+  chamar `sendError`, e o Jetty devolve a página HTML de erro padrão, que **repete a URI com o
+  `?token=` do link**. Todo erro gerado por filtro nosso usa `RdmShareGuardFilter.errorResponse`
+  (`{"error":"<código>"}`, JSON): 401/404 aqui, 503 do `RdmShareHistoryFilter`, 404 de evento anterior ao
+  corte no `RdmShareGuardFilter`; 403 `SHARE_FORBIDDEN` e `ACCESS_BLOCKED` mantêm o JSON de sempre. Não se
+  usou `ServerProperties.RESPONSE_SET_STATUS_OVER_SEND_ERROR` porque mudaria as respostas do upstream.
+  Ficam com a página do Jetty (sem token na URL, mídia só aceita cookie): os `sendError` do `MediaFilter`
+  (403 `ACCESS_BLOCKED`, 404 do corte de histórico).
 - **Ganchos no upstream**: nenhum. O comportamento geral do `ResourceErrorHandler` não muda.
 - **Outros caminhos de token, conferidos (sem NPE, não mexidos)**: `Authorization: Bearer`
   (`SecurityRequestFilter` checa `getUser() != null` → 401, com stack trace no corpo pelo mapper);

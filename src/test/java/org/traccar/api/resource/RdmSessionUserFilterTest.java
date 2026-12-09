@@ -20,11 +20,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
+import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.SecurityContext;
 import jakarta.ws.rs.core.UriInfo;
 import java.util.Date;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -41,7 +43,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * Token de usuário apagado (link revogado, dono apagado em cascata) e "entrar como" de id inexistente:
- * 401/404 limpos em vez do NPE do {@code SessionHelper.userLogin} (400 com stack trace).
+ * 401/404 limpos em vez do NPE do {@code SessionHelper.userLogin} (400 com stack trace), sempre com
+ * corpo JSON curto: resposta de erro sem entidade vira a página HTML do Jetty, que repete o token.
  */
 public class RdmSessionUserFilterTest {
 
@@ -91,6 +94,12 @@ public class RdmSessionUserFilterTest {
         return captor.getAllValues().isEmpty() ? null : captor.getValue();
     }
 
+    /** Corpo próprio (sem entidade o Jetty põe a página de erro com a URI e o token). */
+    private static void assertErrorBody(Response response, String error) {
+        assertEquals(MediaType.APPLICATION_JSON_TYPE, response.getMediaType());
+        assertEquals(Map.of("error", error), response.getEntity());
+    }
+
     @Test
     public void testUpstreamOrphanTokenHasNoUser() throws Exception {
         // o contrato do upstream do qual o filtro depende: token íntegro de usuário apagado não lança,
@@ -111,7 +120,7 @@ public class RdmSessionUserFilterTest {
         filter(loginService, storage, mock(AccessBlockService.class)).filter(context);
         Response response = aborted(context);
         assertEquals(401, response.getStatus());
-        assertNull(response.getEntity()); // sem stack trace
+        assertErrorBody(response, "UNAUTHORIZED"); // sem stack trace nem página do Jetty
     }
 
     @Test
@@ -125,12 +134,14 @@ public class RdmSessionUserFilterTest {
         filter.filter(context);
         assertNull(aborted(context)); // token bom: o recurso faz o login
 
-        // revogado/expirado/desabilitado e token truncado: 401 sem corpo (o upstream dava 401/400 com stack trace)
+        // revogado/expirado/desabilitado e token truncado: 401 curto (o upstream dava 401/400 com stack trace)
         when(loginService.login("cut")).thenThrow(new NegativeArraySizeException("-104"));
         for (String token : new String[] {"bad", "cut"}) {
             context = context("GET", "session", token, null);
             filter.filter(context);
-            assertEquals(401, aborted(context).getStatus(), token);
+            Response response = aborted(context);
+            assertEquals(401, response.getStatus(), token);
+            assertErrorBody(response, "UNAUTHORIZED");
         }
 
         // erro de banco não é credencial ruim
@@ -167,7 +178,9 @@ public class RdmSessionUserFilterTest {
 
         var context = context("GET", "session/99", null, 1L);
         filter.filter(context);
-        assertEquals(404, aborted(context).getStatus());
+        Response response = aborted(context);
+        assertEquals(404, response.getStatus());
+        assertErrorBody(response, "NOT_FOUND");
 
         // não administrador: o upstream recusa no checkUser; 404 aqui revelaria quais ids existem
         context = context("GET", "session/99", null, 2L);

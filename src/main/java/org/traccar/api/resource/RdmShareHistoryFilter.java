@@ -106,7 +106,7 @@ public class RdmShareHistoryFilter implements ContainerRequestFilter {
             return; // credencial inválida: o SecurityRequestFilter recusa do jeito dele
         } catch (StorageException e) {
             LOGGER.warn("Share history check failed", e);
-            requestContext.abortWith(Response.status(Response.Status.SERVICE_UNAVAILABLE).build());
+            requestContext.abortWith(RdmShareGuardFilter.errorResponse(Response.Status.SERVICE_UNAVAILABLE));
             return;
         }
         if (historyFrom != null) {
