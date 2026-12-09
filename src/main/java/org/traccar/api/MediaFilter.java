@@ -102,8 +102,10 @@ public class MediaFilter implements Filter {
                         return;
                     }
                 } else {
-                    if (accessBlockService != null && accessBlockService.checkSafe(loginResult.getUser()) != null) {
-                        httpResponse.sendError(HttpServletResponse.SC_FORBIDDEN, AccessBlockService.ERROR);
+                    AccessBlockService.Decision blocked = accessBlockService != null
+                            ? accessBlockService.checkSafe(loginResult.getUser()) : null;
+                    if (blocked != null) {
+                        RdmServletError.accessBlocked(httpResponse, blocked); // RDM: 403 JSON, sem sendError
                         return;
                     }
                     Device device = storage.getObject(Device.class, new Request(
@@ -112,7 +114,7 @@ public class MediaFilter implements Filter {
                         permissionsService.checkPermission(Device.class, userId, device.getId());
                         // RDM: corte de histórico do compartilhamento (rdm.share.historyFrom)
                         if (!RdmShareHistoryFilter.isMediaVisible(loginResult.getUser(), path)) {
-                            httpResponse.sendError(HttpServletResponse.SC_NOT_FOUND);
+                            RdmServletError.notFound(httpResponse); // 404 JSON, sem sendError
                             return;
                         }
                         chain.doFilter(request, response);

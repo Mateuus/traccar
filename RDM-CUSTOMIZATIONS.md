@@ -38,7 +38,7 @@ compartilhamentos).
 | `bigint` | `BIGINT` em `tc_positions.id`, `tc_events.id/positionid`, `tc_actions.id` | commitado | 1 | 1 (changelog-master) |
 | `points` | `tc_points`/`tc_user_point` em banco que já rodou o 6.18.0 | commitado | 1 | 1 (changelog-master) |
 | `docker` | Imagem `docker/Dockerfile.rdm` (fork + traccar-web + JRE jlink) | commitado | 1 | 0 (depende do layout do upstream) |
-| `access-block` | Bloqueio de acesso `rdm.access.*` (inadimplência/contrato) | commitado | 10 | 4 (AsyncSocketServlet, NotificationManager, MediaFilter, UserResource) |
+| `access-block` | Bloqueio de acesso `rdm.access.*` (inadimplência/contrato) | commitado | 12 | 4 (AsyncSocketServlet, NotificationManager, MediaFilter, UserResource) |
 | `rdm-shares` | Compartilhamentos `/api/rdm/shares` (F1) | commitado | 9 | 3 (UserResource.get, UserResource.remove, MediaFilter) |
 | `session-origin` | Origem do navegador na sessão criada por GET (token / "entrar como") atrás de proxy | commitado | 2 | 0 |
 | `session-user` | Entrada por token que não autentica (usuário apagado, revogado, truncado) → 401 limpo; "entrar como" de id inexistente → 404 | commitado | 2 | 0 |
@@ -47,8 +47,8 @@ compartilhamentos).
 Total: **14 entradas** (12 features + docker + repo), **10 arquivos do upstream com ganchos**
 (ProcessingHandler, Event, Keys, NotificatorManager, NotificationManager, NotificationResource,
 UserResource, MediaFilter, MediaManager, AsyncSocketServlet) + `ShareResource` reescrito +
-`changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **47 arquivos só
-nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
+`changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **49 arquivos só
+nossos**. Âncoras: 51; APIs do upstream vigiadas: 38.
 
 ---
 
@@ -189,11 +189,16 @@ nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
 - **Arquivos nossos**: `api/security/AccessBlockService.java` (decisão + cache 5 min + cascata
   gestor/link → `parent`), `api/security/AccessAttributes.java` (`rdm.access.*`/`tarkan.msg.*` só admin
   grava), `api/resource/AccessBlockFilter.java` (`@Provider`, `Priorities.USER + 100`, `abortWith` 403
-  JSON), `api/AccessBlockSocket.java` (estende `AsyncSocket`, fecha com 4403 `ACCESS_BLOCKED`).
+  JSON), `api/AccessBlockSocket.java` (estende `AsyncSocket`, fecha com 4403 `ACCESS_BLOCKED`),
+  `api/RdmServletError.java` (erro JSON dos ganchos do `MediaFilter`: status + `application/json` +
+  corpo, sem `sendError`; mesmo corpo do `AccessBlockFilter.blockedBody` e do
+  `RdmShareGuardFilter.errorBody`).
 - **Ganchos no upstream**:
   - `api/AsyncSocketServlet.java` — campo `@Inject AccessBlockService` + `new AccessBlockSocket(...)` no lugar de `new AsyncSocket(...)`.
   - `database/NotificationManager.java` — campo `@Inject` + `accessBlockService.checkSafe(user) != null` na condição de bloqueio.
-  - `api/MediaFilter.java` — campo `@Inject` + 403 para mídia de dispositivo de quem está bloqueado (avatar continua).
+  - `api/MediaFilter.java` — campo `@Inject` + 403 para mídia de dispositivo de quem está bloqueado (avatar
+    continua), respondido por `RdmServletError.accessBlocked(httpResponse, blocked)`:
+    `{"error":"ACCESS_BLOCKED","reason":...,"inherited":...}` em JSON, igual ao `AccessBlockFilter`.
   - `api/resource/UserResource.java` — `AccessAttributes.preserve(null, entity)` no `add`, override de
     `update` (`preserve(before, entity)` + `userUpdated`), `userUpdated(id)` no `remove`.
 - **Invariantes**: filtros em `org.traccar.api.resource` (o `ApiResourceConfig` registra por varredura do
@@ -202,7 +207,9 @@ nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
   **`AccessBlockSocket` precisa sobrescrever todo `onUpdate*` de `ConnectionManager.UpdateListener`** —
   tipo de push novo do upstream vaza para cliente bloqueado sem erro de compilação.
 - **Testes**: `AccessBlockServiceTest`, `AccessAttributesTest`, `AccessBlockFilterTest`,
-  `AccessBlockSocketTest`, `NotificationManagerAccessBlockTest`, `UserResourceAccessTest`.
+  `AccessBlockSocketTest`, `NotificationManagerAccessBlockTest`, `UserResourceAccessTest`,
+  `MediaFilterRdmTest` (403/404 dos ganchos do `MediaFilter` em JSON sem `sendError`; 401/403 do upstream
+  continuam por `sendError`).
 - **Conferir no sync**: construtor de `AsyncSocket` e `UserPrincipal`, interface `UpdateListener`,
   `SessionHelper`, `LoginService.login(...)`, `@Priority` do `SecurityRequestFilter`, `packages(...)` do `ApiResourceConfig`.
 
@@ -221,7 +228,8 @@ nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
   `RdmShareService.removeShare` do `DELETE /api/rdm/shares/{id}`; com o dono já inexistente, o DELETE do
   administrador limpa os órfãos pelo atributo). `api/MediaFilter.java` — depois do
   `checkPermission` do dispositivo, `RdmShareHistoryFilter.isMediaVisible(loginResult.getUser(), path)`
-  (404 se falso). O `ShareResource` não é tocado.
+  (se falso, `RdmServletError.notFound(httpResponse)` → 404 `{"error":"NOT_FOUND"}` em JSON). O
+  `ShareResource` não é tocado.
 - **Corte de histórico na mídia** (`/api/media/{uniqueId}/{arquivo}`, regra em
   `RdmShareHistoryFilter.isMediaVisible`): sem `rdm.share.historyFrom`, nada muda; `device.*`/`icon.*`
   (foto e ícone do veículo, `DeviceResource.uploadImage`) passam sempre; `yyyyMMddHHmmss.*` — o nome que o
@@ -286,8 +294,10 @@ nossos**. Âncoras: 49; APIs do upstream vigiadas: 38.
   (`{"error":"<código>"}`, JSON): 401/404 aqui, 503 do `RdmShareHistoryFilter`, 404 de evento anterior ao
   corte no `RdmShareGuardFilter`; 403 `SHARE_FORBIDDEN` e `ACCESS_BLOCKED` mantêm o JSON de sempre. Não se
   usou `ServerProperties.RESPONSE_SET_STATUS_OVER_SEND_ERROR` porque mudaria as respostas do upstream.
-  Ficam com a página do Jetty (sem token na URL, mídia só aceita cookie): os `sendError` do `MediaFilter`
-  (403 `ACCESS_BLOCKED`, 404 do corte de histórico).
+  Os ganchos nossos no `MediaFilter` (filtro de servlet, fora do Jersey) seguem a mesma regra por
+  `RdmServletError` (09/12): 403 `ACCESS_BLOCKED` e 404 do corte de histórico em JSON, sem `sendError`.
+  Os `sendError` do próprio upstream no `MediaFilter` (401 sem login, 403 de dispositivo alheio) ficam
+  como estão, com a página do Jetty (mídia só aceita cookie, sem token na URL).
 - **Ganchos no upstream**: nenhum. O comportamento geral do `ResourceErrorHandler` não muda.
 - **Outros caminhos de token, conferidos (sem NPE, não mexidos)**: `Authorization: Bearer`
   (`SecurityRequestFilter` checa `getUser() != null` → 401, com stack trace no corpo pelo mapper);
@@ -367,6 +377,8 @@ OWN :: access-block :: src/test/java/org/traccar/api/resource/AccessBlockFilterT
 OWN :: access-block :: src/test/java/org/traccar/api/AccessBlockSocketTest.java
 OWN :: access-block :: src/test/java/org/traccar/database/NotificationManagerAccessBlockTest.java
 OWN :: access-block :: src/test/java/org/traccar/api/resource/UserResourceAccessTest.java
+OWN :: access-block :: src/main/java/org/traccar/api/RdmServletError.java
+OWN :: access-block :: src/test/java/org/traccar/api/MediaFilterRdmTest.java
 OWN :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareResource.java
 OWN :: rdm-shares :: src/main/java/org/traccar/api/security/RdmShareService.java
 OWN :: rdm-shares :: src/main/java/org/traccar/api/security/ShareAttributes.java
@@ -421,6 +433,7 @@ ANCHOR :: docker :: docker/Dockerfile.rdm :: ^COPY traccar-web/ :: build do trac
 ANCHOR :: access-block :: src/main/java/org/traccar/api/AsyncSocketServlet.java :: new AccessBlockSocket\( :: socket com bloqueio
 ANCHOR :: access-block :: src/main/java/org/traccar/database/NotificationManager.java :: accessBlockService\.checkSafe\(user\) :: notificação de bloqueado não sai
 ANCHOR :: access-block :: src/main/java/org/traccar/api/MediaFilter.java :: accessBlockService\.checkSafe\(loginResult\.getUser\(\)\) :: mídia de bloqueado
+ANCHOR :: access-block :: src/main/java/org/traccar/api/MediaFilter.java :: RdmServletError\.accessBlocked\(httpResponse, blocked\) :: 403 da mídia em JSON, sem sendError
 ANCHOR :: access-block :: src/main/java/org/traccar/api/resource/UserResource.java :: AccessAttributes\.preserve\(null, entity\) :: add não grava rdm.access.*
 ANCHOR :: access-block :: src/main/java/org/traccar/api/resource/UserResource.java :: AccessAttributes\.preserve\(before, entity\) :: update não grava rdm.access.*
 ANCHOR :: access-block :: src/main/java/org/traccar/api/resource/UserResource.java :: accessBlockService\.userUpdated\(id\) :: remove avisa o serviço
@@ -431,6 +444,7 @@ ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: shareService\.removeOwnerShares\(request, getUserId\(\), id, user\) :: remove do dono apaga os compartilhamentos
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareHistoryFilter.java :: ^@PreMatching :: corte de histórico antes do roteamento
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/MediaFilter.java :: RdmShareHistoryFilter\.isMediaVisible\(loginResult\.getUser\(\), path\) :: corte de histórico na mídia
+ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/MediaFilter.java :: RdmServletError\.notFound\(httpResponse\) :: 404 da mídia em JSON, sem sendError
 ANCHOR :: session-origin :: src/main/java/org/traccar/api/resource/RdmSessionOriginFilter.java :: SessionHelper\.ORIGIN_KEY, origin :: grava a origem na chave lida pelo upstream
 ANCHOR :: session-user :: src/main/java/org/traccar/api/resource/RdmSessionUserFilter.java :: loginService\.login\(token\) :: mesmo login do SessionResource antes do recurso
 ANCHOR :: repo :: .gitignore :: ^local-test\.xml$ :: config local fora do git

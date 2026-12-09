@@ -157,11 +157,17 @@ public class AccessBlockFilter implements ContainerRequestFilter, ContainerRespo
     }
 
     public static Response blockedResponse(AccessBlockService.Decision decision) {
+        return Response.status(Response.Status.FORBIDDEN)
+                .type(MediaType.APPLICATION_JSON_TYPE).entity(blockedBody(decision)).build();
+    }
+
+    /** Corpo do 403 de bloqueio; o mesmo na API e na mídia ({@code RdmServletError}). */
+    public static Map<String, Object> blockedBody(AccessBlockService.Decision decision) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", AccessBlockService.ERROR);
         body.put("reason", decision.reasons());
         body.put("inherited", decision.inherited());
-        return Response.status(Response.Status.FORBIDDEN).type(MediaType.APPLICATION_JSON_TYPE).entity(body).build();
+        return body;
     }
 
     /**

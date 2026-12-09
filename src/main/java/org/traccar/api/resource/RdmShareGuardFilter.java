@@ -133,7 +133,7 @@ public class RdmShareGuardFilter implements ContainerRequestFilter, ContainerRes
         return errorResponse(status, status.name());
     }
 
-    static Map<String, Object> errorBody(String error) {
+    public static Map<String, Object> errorBody(String error) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("error", error);
         return body;
