@@ -18,6 +18,7 @@ package org.traccar.api;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.eclipse.jetty.ee10.websocket.server.JettyWebSocketServlet;
 import org.eclipse.jetty.ee10.websocket.server.JettyWebSocketServletFactory;
+import org.traccar.api.security.AccessBlockService;
 import org.traccar.api.security.LoginResult;
 import org.traccar.api.security.LoginService;
 import org.traccar.config.Config;
@@ -43,6 +44,10 @@ public class AsyncSocketServlet extends JettyWebSocketServlet {
     private final Storage storage;
     private final LoginService loginService;
 
+    // RDM: bloqueio de acesso (ver AccessBlockSocket); injeção por campo para não mexer no construtor.
+    @Inject
+    private AccessBlockService accessBlockService;
+
     @Inject
     public AsyncSocketServlet(
             Config config, ObjectMapper objectMapper, ConnectionManager connectionManager, Storage storage,
@@ -64,10 +69,13 @@ public class AsyncSocketServlet extends JettyWebSocketServlet {
                         ? loginService.login(tokens.iterator().next())
                         : loginService.login(req.getHttpServletRequest());
                 if (loginResult != null && loginResult.getUser() != null) {
-                    return new AsyncSocket(
-                            objectMapper, connectionManager, storage, loginResult.getUser().getId(),
+                    long userId = loginResult.getUser().getId();
+                    return new AccessBlockSocket(
+                            accessBlockService, objectMapper, connectionManager, storage, userId,
                             DateUtil.min(loginResult.getExpiration(), loginResult.getUser().getExpirationTime()),
-                            loginResult.getTokenId());
+                            loginResult.getTokenId(),
+                            tokens == null || tokens.isEmpty()
+                                    ? AccessBlockService.getImpersonator(req.getHttpServletRequest(), userId) : null);
                 }
             } catch (SecurityException e) {
                 return null;

@@ -19,7 +19,11 @@ import com.warrenstrange.googleauth.GoogleAuthenticator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.traccar.api.BaseObjectResource;
+import org.traccar.api.security.AccessAttributes;
+import org.traccar.api.security.AccessBlockService;
+import org.traccar.api.security.RdmShareService;
 import org.traccar.api.security.ServiceAccountUser;
+import org.traccar.api.security.ShareAttributes;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.database.MediaManager;
@@ -49,6 +53,7 @@ import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
@@ -88,6 +93,9 @@ public class UserResource extends BaseObjectResource<User> {
     @Inject
     private CacheManager cacheManager;
 
+    @Inject
+    private AccessBlockService accessBlockService;
+
     @Context
     private HttpServletRequest request;
 
@@ -100,7 +108,8 @@ public class UserResource extends BaseObjectResource<User> {
             @QueryParam("userId") long userId, @QueryParam("deviceId") long deviceId,
             @QueryParam("excludeAttributes") boolean excludeAttributes,
             @QueryParam("limit") int limit, @QueryParam("offset") int offset,
-            @QueryParam("keyword") String keyword) throws StorageException {
+            @QueryParam("keyword") String keyword,
+            @QueryParam("includeShares") boolean includeShares) throws StorageException {
         var conditions = new LinkedList<Condition>();
         if (userId > 0) {
             permissionsService.checkUser(getUserId(), userId);
@@ -116,9 +125,14 @@ public class UserResource extends BaseObjectResource<User> {
         if (keyword != null && !keyword.isEmpty()) {
             conditions.add(new Condition.Contains(List.of("name", "email"), keyword));
         }
+        // RDM: usuários de compartilhamento (rdm.share.ownerId) fora da lista, antes do limit/offset;
+        // ?includeShares=true só para administrador (ver RdmShareService.hideShares)
+        boolean hideShares = !includeShares || permissionsService.notAdmin(getUserId());
+        RdmShareService.hideShares(storage, conditions, hideShares);
         Columns columns = excludeAttributes ? new Columns.Exclude("attributes") : new Columns.All();
         return storage.getObjectsStream(baseClass, new Request(
-                columns, Condition.merge(conditions), new Order("name", false, limit, offset)));
+                columns, Condition.merge(conditions), new Order("name", false, limit, offset)))
+                .filter(user -> !hideShares || !ShareAttributes.isShare(user));
     }
 
     @Override
@@ -127,6 +141,7 @@ public class UserResource extends BaseObjectResource<User> {
     public Response add(User entity) throws StorageException {
         User currentUser = getUserId() > 0 ? permissionsService.getUser(getUserId()) : null;
         if (currentUser == null || !currentUser.getAdministrator()) {
+            AccessAttributes.preserve(null, entity); // RDM: rdm.access.* / tarkan.msg.* só o admin grava
             permissionsService.checkUserUpdate(getUserId(), new User(), entity);
             if (currentUser != null && currentUser.getUserLimit() != 0) {
                 int userLimit = currentUser.getUserLimit();
@@ -192,6 +207,30 @@ public class UserResource extends BaseObjectResource<User> {
         }
     }
 
+    /**
+     * Acréscimo da RDM: protege os atributos de bloqueio de acesso.
+     *
+     * <p>No upstream o próprio usuário (e o gerente dele) regrava {@code attributes} inteiro neste
+     * PUT — o {@code checkUserUpdate} não olha atributo. Quem não é administrador tem as chaves
+     * {@code rdm.access.*} e {@code tarkan.msg.*} devolvidas ao valor do banco (ver
+     * {@link AccessAttributes}). Depois de gravar, avisa o {@link AccessBlockService}, que descarta
+     * as decisões em cache que dependiam deste usuário e fecha o WebSocket de quem ficou bloqueado.
+     */
+    @Override
+    @Path("{id}")
+    @PUT
+    public Response update(User entity) throws Exception {
+        User currentUser = permissionsService.getUser(getUserId());
+        if (currentUser == null || !currentUser.getAdministrator()) {
+            User before = storage.getObject(User.class, new Request(
+                    new Columns.All(), new Condition.Equals("id", entity.getId())));
+            AccessAttributes.preserve(before, entity);
+        }
+        Response response = super.update(entity);
+        accessBlockService.userUpdated(entity.getId());
+        return response;
+    }
+
     @Path("{id}")
     @DELETE
     public Response remove(@PathParam("id") long id) throws Exception {
@@ -200,6 +239,7 @@ public class UserResource extends BaseObjectResource<User> {
                 new Columns.All(), new Condition.Equals("id", id)));
 
         Response response = super.remove(id);
+        accessBlockService.userUpdated(id); // RDM: subcontas e links deixam de herdar o bloqueio dele
 
         /*
          * Acréscimo da RDM: a foto de perfil sai junto com a conta.

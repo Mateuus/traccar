@@ -1,0 +1,165 @@
+package org.traccar.api.resource;
+
+import org.junit.jupiter.api.Test;
+import org.traccar.api.security.AccessAttributes;
+import org.traccar.api.security.ShareAttributes;
+import org.traccar.model.User;
+
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import jakarta.ws.rs.core.UriBuilder;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Date;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** Trava do derivado (RdmShareGuardFilter) e corte de histórico (RdmShareHistoryFilter). */
+public class RdmShareFiltersTest {
+
+    @Test
+    public void testForbiddenRoutes() {
+        // "entrar como" nunca, nem para login
+        assertTrue(RdmShareGuardFilter.isForbidden("GET", "session/2", false));
+        assertFalse(RdmShareGuardFilter.isForbidden("GET", "session", false));
+        assertFalse(RdmShareGuardFilter.isForbidden("POST", "session/token", false));
+        // usuários: só leitura
+        assertTrue(RdmShareGuardFilter.isForbidden("PUT", "users/5", false));
+        assertTrue(RdmShareGuardFilter.isForbidden("DELETE", "users/2", false));
+        assertTrue(RdmShareGuardFilter.isForbidden("POST", "users", false));
+        assertFalse(RdmShareGuardFilter.isForbidden("GET", "users/5", false));
+        // vínculos e compartilhamentos
+        assertTrue(RdmShareGuardFilter.isForbidden("POST", "permissions", false));
+        assertTrue(RdmShareGuardFilter.isForbidden("POST", "permissions/bulk", false));
+        assertTrue(RdmShareGuardFilter.isForbidden("DELETE", "permissions", false));
+        assertTrue(RdmShareGuardFilter.isForbidden("POST", "share/device", false));
+        assertTrue(RdmShareGuardFilter.isForbidden("GET", "rdm/shares", false));
+        // comando: link nunca; login segue as flags do usuário
+        assertTrue(RdmShareGuardFilter.isForbidden("POST", "commands/send", true));
+        assertFalse(RdmShareGuardFilter.isForbidden("GET", "commands/types", true));
+        assertFalse(RdmShareGuardFilter.isForbidden("POST", "commands/send", false));
+        // o resto passa
+        assertFalse(RdmShareGuardFilter.isForbidden("GET", "devices", true));
+        assertFalse(RdmShareGuardFilter.isForbidden("GET", "reports/route", true));
+    }
+
+    @Test
+    public void testLinkTokenOnlyForSameToken() {
+        User user = new User();
+        user.set(ShareAttributes.KEY_TOKEN, "abc");
+        user.set(ShareAttributes.KEY_TOKEN_ID, 42L);
+        assertEquals(200, RdmShareGuardFilter.linkTokenResponse(user, 42L).getStatus());
+        assertEquals("abc", RdmShareGuardFilter.linkTokenResponse(user, 42L).getEntity());
+        assertEquals(403, RdmShareGuardFilter.linkTokenResponse(user, 7L).getStatus());
+        assertEquals(403, RdmShareGuardFilter.linkTokenResponse(user, null).getStatus());
+    }
+
+    @Test
+    public void testHistoryPaths() {
+        for (String path : List.of(
+                "positions", "positions/kml", "positions/kmz", "positions/csv", "positions/gpx",
+                "reports/combined", "reports/route", "reports/route/xlsx", "reports/route/mail",
+                "reports/events", "reports/events/xlsx", "reports/geofences", "reports/summary",
+                "reports/summary/xlsx", "reports/trips", "reports/trips/xlsx", "reports/stops",
+                "reports/stops/mail", "statistics", "statistics/devices")) {
+            assertTrue(RdmShareHistoryFilter.isHistoryPath(path), path);
+        }
+        assertFalse(RdmShareHistoryFilter.isHistoryPath("devices"));
+        assertFalse(RdmShareHistoryFilter.isHistoryPath("events/1"));
+    }
+
+    private static MultivaluedMap<String, String> query(String from, String to) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>();
+        if (from != null) {
+            parameters.add("from", from);
+        }
+        if (to != null) {
+            parameters.add("to", to);
+        }
+        return parameters;
+    }
+
+    private static URI uri(String from, String to) {
+        return UriBuilder.fromUri("http://host/api/reports/route?deviceId=1")
+                .queryParam("from", from).queryParam("to", to).build();
+    }
+
+    private static String param(URI uri, String name) {
+        for (String pair : uri.getRawQuery().split("&")) {
+            if (pair.startsWith(name + "=")) {
+                return URLDecoder.decode(pair.substring(name.length() + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    @Test
+    public void testClamp() {
+        Date cut = ShareAttributes.parseDate("2026-12-08T21:00:00Z");
+
+        // from antes do corte vira o corte; to fica
+        URI clamped = RdmShareHistoryFilter.clamp(
+                uri("2026-12-01T00:00:00Z", "2026-12-10T00:00:00Z"),
+                query("2026-12-01T00:00:00Z", "2026-12-10T00:00:00Z"), cut);
+        assertEquals("2026-12-08T21:00:00Z", param(clamped, "from"));
+        assertEquals("2026-12-10T00:00:00Z", param(clamped, "to"));
+        assertEquals("1", param(clamped, "deviceId"));
+
+        // período inteiro antes do corte: vira o instante do corte (resposta vazia)
+        clamped = RdmShareHistoryFilter.clamp(
+                uri("2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z"),
+                query("2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z"), cut);
+        assertEquals("2026-12-08T21:00:00Z", param(clamped, "from"));
+        assertEquals("2026-12-08T21:00:00Z", param(clamped, "to"));
+
+        // depois do corte: nada muda
+        assertNull(RdmShareHistoryFilter.clamp(
+                uri("2026-12-09T00:00:00Z", "2026-12-10T00:00:00Z"),
+                query("2026-12-09T00:00:00Z", "2026-12-10T00:00:00Z"), cut));
+
+        // from com fuso também é comparado no instante certo
+        assertNull(RdmShareHistoryFilter.clamp(
+                uri("2026-12-08T19:00:00-03:00", "2026-12-10T00:00:00Z"),
+                query("2026-12-08T19:00:00-03:00", "2026-12-10T00:00:00Z"), cut));
+
+        // from ilegível vira o corte
+        clamped = RdmShareHistoryFilter.clamp(
+                uri("ontem", "2026-12-10T00:00:00Z"), query("ontem", "2026-12-10T00:00:00Z"), cut);
+        assertEquals("2026-12-08T21:00:00Z", param(clamped, "from"));
+    }
+
+    @Test
+    public void testShareAttributesProtected() {
+        assertTrue(AccessAttributes.isProtected(ShareAttributes.KEY_OWNER));
+        assertTrue(AccessAttributes.isProtected(ShareAttributes.KEY_LIMIT));
+        assertTrue(AccessAttributes.isProtected(ShareAttributes.KEY_TOKEN));
+        assertFalse(AccessAttributes.isProtected("rdm.sharer"));
+
+        User before = new User();
+        before.set(ShareAttributes.KEY_LIMIT, 5);
+        User after = new User();
+        after.set(ShareAttributes.KEY_LIMIT, 99);
+        after.set(ShareAttributes.KEY_OWNER, 1L);
+        AccessAttributes.preserve(before, after);
+        assertEquals(5, after.getAttributes().get(ShareAttributes.KEY_LIMIT));
+        assertFalse(after.hasAttribute(ShareAttributes.KEY_OWNER));
+    }
+
+    @Test
+    public void testOwnerId() {
+        User user = new User();
+        assertEquals(0, ShareAttributes.getOwnerId(user));
+        user.getAttributes().put(ShareAttributes.KEY_OWNER, 12);
+        assertEquals(12, ShareAttributes.getOwnerId(user));
+        user.getAttributes().put(ShareAttributes.KEY_OWNER, "13");
+        assertEquals(13, ShareAttributes.getOwnerId(user));
+        user.getAttributes().put(ShareAttributes.KEY_OWNER, "x");
+        assertFalse(ShareAttributes.isShare(user));
+    }
+
+}

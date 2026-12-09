@@ -18,6 +18,7 @@ package org.traccar.database;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.traccar.api.security.AccessBlockService;
 import org.traccar.config.Config;
 import org.traccar.config.Keys;
 import org.traccar.forward.EventData;
@@ -62,6 +63,10 @@ public class NotificationManager {
     private final boolean geocodeOnRequest;
     private final long timeThreshold;
     private final Set<Long> blockedUsers = new HashSet<>();
+
+    // RDM: cliente com acesso bloqueado não recebe notificação (decisão 6.2 do plano de bloqueio).
+    @Inject
+    private AccessBlockService accessBlockService;
 
     @Inject
     public NotificationManager(
@@ -142,7 +147,8 @@ public class NotificationManager {
 
             notifications.forEach(notification -> {
                 cacheManager.getNotificationUsers(notification.getId(), event.getDeviceId()).forEach(user -> {
-                    if (blockedUsers.contains(user.getId()) || user.getDisabled()) {
+                    if (blockedUsers.contains(user.getId()) || user.getDisabled()
+                            || accessBlockService != null && accessBlockService.checkSafe(user) != null) {
                         LOGGER.info("User {} notification blocked", user.getId());
                         return;
                     }

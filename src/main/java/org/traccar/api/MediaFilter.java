@@ -18,6 +18,7 @@ package org.traccar.api;
 
 import com.google.inject.Provider;
 import io.netty.handler.codec.http.HttpHeaderNames;
+import org.traccar.api.security.AccessBlockService;
 import org.traccar.api.security.LoginResult;
 import org.traccar.api.security.LoginService;
 import org.traccar.api.security.PermissionsService;
@@ -48,6 +49,10 @@ public class MediaFilter implements Filter {
     private final StatisticsManager statisticsManager;
     private final LoginService loginService;
     private final Provider<PermissionsService> permissionsServiceProvider;
+
+    // RDM: bloqueio de acesso — mídia de dispositivo fica de fora; a foto de perfil continua.
+    @Inject
+    private AccessBlockService accessBlockService;
 
     @Inject
     public MediaFilter(
@@ -96,6 +101,10 @@ public class MediaFilter implements Filter {
                         return;
                     }
                 } else {
+                    if (accessBlockService != null && accessBlockService.checkSafe(loginResult.getUser()) != null) {
+                        httpResponse.sendError(HttpServletResponse.SC_FORBIDDEN, AccessBlockService.ERROR);
+                        return;
+                    }
                     Device device = storage.getObject(Device.class, new Request(
                             new Columns.All(), new Condition.Equals("uniqueId", parts[1])));
                     if (device != null) {
