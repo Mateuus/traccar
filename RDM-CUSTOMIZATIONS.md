@@ -38,13 +38,14 @@ Levantado em 2026-12-08 a partir de `git diff upstream/master...rdm-mod` (HEAD `
 | `docker` | Imagem `docker/Dockerfile.rdm` (fork + traccar-web + JRE jlink) | commitado | 1 | 0 (depende do layout do upstream) |
 | `access-block` | Bloqueio de acesso `rdm.access.*` (inadimplência/contrato) | **WIP** | 10 | 4 (AsyncSocketServlet, NotificationManager, MediaFilter, UserResource) |
 | `rdm-shares` | Compartilhamentos `/api/rdm/shares` (F1) | **WIP** | 8 | 1 (UserResource.get) |
+| `session-origin` | Origem do navegador na sessão criada por GET (token / "entrar como") atrás de proxy | commitado | 2 | 0 |
 | `repo` | `.gitignore`, lixo histórico versionado, este manifesto e o verificador | commitado | 4 | 1 (.gitignore) |
 
-Total: **12 entradas** (10 features + docker + repo), **10 arquivos do upstream com ganchos**
+Total: **13 entradas** (11 features + docker + repo), **10 arquivos do upstream com ganchos**
 (ProcessingHandler, Event, Keys, NotificatorManager, NotificationManager, NotificationResource,
 UserResource, MediaFilter, MediaManager, AsyncSocketServlet) + `ShareResource` reescrito +
-`changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **42 arquivos só
-nossos** (com o WIP; sem ele, 12 e 22). Âncoras: 45; APIs do upstream vigiadas: 32.
+`changelog-master.xml` + `.gitignore`. São **13 arquivos do upstream modificados** e **44 arquivos só
+nossos** (com o WIP; sem ele, 12 e 24). Âncoras: 46; APIs do upstream vigiadas: 35.
 
 ---
 
@@ -220,6 +221,27 @@ nossos** (com o WIP; sem ele, 12 e 22). Âncoras: 45; APIs do upstream vigiadas:
 - **Conferir no sync**: `@Path` de `PositionResource`/`ReportResource`/`StatisticsResource`, classes de
   `Condition`, assinatura de `UserResource.get`, `LoginService.login(...)`.
 
+## `session-origin` — Origem do navegador na sessão criada por GET (atrás do proxy do Next)
+
+- **Problema** (achado na F2 dos compartilhamentos, 08/12): o upstream (`SessionHelper.userLogin`)
+  grava o `Origin` do login na sessão e `SessionHelper.isSessionOriginValid` exige, em toda requisição
+  que traz `Origin`, o mesmo valor — ou, se a sessão não gravou origem, que o host do `Origin` seja o do
+  `Host`. Entrada por token (`GET /api/session?token=`) e "entrar como" (`GET /api/session/{id}`) são GET
+  da mesma origem, sem `Origin`: a sessão nasce sem origem e, atrás do rewrite do Next (que troca o
+  `Host` pelo do Traccar), todo POST seguinte leva 401 — o primeiro é o `POST /api/session/token` do
+  WebSocket. Login por senha (POST, com `Origin`) não é afetado.
+- **Arquivos nossos**: `api/resource/RdmSessionOriginFilter.java` (`@Provider`, `Priorities.USER + 300`).
+  Na resposta 200 dessas duas rotas, se a sessão ficou sem origem: "entrar como" herda a da sessão
+  anterior; senão usa a origem (esquema://host[:porta]) do `Referer`. Sem `Referer`, vale a regra do upstream.
+- **Ganchos no upstream**: nenhum.
+- **Invariantes**: não usa `X-Forwarded-Host` (o upstream não confia nele em lugar nenhum); OpenID fica
+  de fora (o `Referer` da volta é o do provedor); nunca sobrescreve origem já gravada; só age em 200.
+- **Testes**: `RdmSessionOriginFilterTest` (inclui `testUpstreamRejectsTokenSessionBehindProxy`, que
+  documenta o comportamento do upstream — se ele passar a falhar, o upstream mudou a regra e o filtro
+  pode ter ficado redundante ou errado).
+- **Conferir no sync**: `SessionHelper` (`ORIGIN_KEY`, `userLogin`, `isSessionOriginValid`), rotas GET do
+  `SessionResource` (`?token=` e `{id}`).
+
 ## `repo` — arquivos auxiliares
 
 - `.gitignore` (+ `local-test.xml`, `logs/`), `traccar.xml` da raiz (exemplo da Âncora, H2 em memória —
@@ -256,6 +278,7 @@ CUSTOM :: points :: commitado :: changelog-rdm-points
 CUSTOM :: docker :: commitado :: Dockerfile.rdm
 CUSTOM :: access-block :: wip :: Bloqueio de acesso rdm.access.*
 CUSTOM :: rdm-shares :: wip :: Compartilhamentos /api/rdm/shares (F1)
+CUSTOM :: session-origin :: commitado :: Origem do navegador na sessão criada por GET (proxy)
 CUSTOM :: repo :: commitado :: Arquivos auxiliares do repo
 
 OWN :: ancora :: src/main/java/org/traccar/handler/events/AnchorExitEventHandler.java
@@ -294,6 +317,8 @@ OWN :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareHistoryFilte
 OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/RdmShareResourceTest.java
 OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/RdmShareFiltersTest.java
 OWN :: rdm-shares :: src/test/java/org/traccar/api/resource/UserResourceShareTest.java
+OWN :: session-origin :: src/main/java/org/traccar/api/resource/RdmSessionOriginFilter.java
+OWN :: session-origin :: src/test/java/org/traccar/api/resource/RdmSessionOriginFilterTest.java
 OWN :: repo :: traccar.xml
 OWN :: repo :: logs/traccar.log
 OWN :: repo :: RDM-CUSTOMIZATIONS.md
@@ -343,6 +368,7 @@ ANCHOR :: access-block :: src/main/java/org/traccar/api/AccessBlockSocket.java :
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: @QueryParam\("includeShares"\) boolean includeShares :: parâmetro do GET /users
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: RdmShareService\.hideShares\(storage, conditions, hideShares\) :: esconde usuários de share
 ANCHOR :: rdm-shares :: src/main/java/org/traccar/api/resource/RdmShareHistoryFilter.java :: ^@PreMatching :: corte de histórico antes do roteamento
+ANCHOR :: session-origin :: src/main/java/org/traccar/api/resource/RdmSessionOriginFilter.java :: SessionHelper\.ORIGIN_KEY, origin :: grava a origem na chave lida pelo upstream
 ANCHOR :: repo :: .gitignore :: ^local-test\.xml$ :: config local fora do git
 
 WATCH :: ancora :: src/main/java/org/traccar/handler/events/BasePositionEventHandler.java :: (public|protected).*onPosition\( :: contrato da base da Âncora
@@ -377,6 +403,9 @@ WATCH :: rdm-shares :: src/main/java/org/traccar/api/resource/ReportResource.jav
 WATCH :: rdm-shares :: src/main/java/org/traccar/api/resource/StatisticsResource.java :: ^@Path\( :: corte de histórico por caminho
 WATCH :: rdm-shares :: src/main/java/org/traccar/storage/query/Condition.java :: class \w+ (extends|implements) :: condições usadas pelo filtro de shares
 WATCH :: rdm-shares :: src/main/java/org/traccar/api/resource/UserResource.java :: public Stream<User> get\( :: GET /users com includeShares
+WATCH :: session-origin :: src/main/java/org/traccar/helper/SessionHelper.java :: (ORIGIN_KEY =|HttpHeaderNames\.(ORIGIN|HOST)|sessionOrigin\.equals|equalsIgnoreCase) :: regra de origem que o filtro complementa
+WATCH :: session-origin :: src/main/java/org/traccar/api/resource/SessionResource.java :: public User get\( :: GET ?token= e "entrar como"
+WATCH :: session-origin :: src/main/java/org/traccar/api/security/LoginService.java :: isSessionOriginValid :: onde a regra é aplicada
 
 ACCEPT :: schema-inplace:changelog-6.18.0@23572f1c :: 2026-12-08 tc_points/tc_user_point enfiados no 6.18.0 pelo upstream; compensado por changelog-rdm-points.xml
 ACCEPT :: schema-inplace:changelog-4.0-clean@1b1664b8 :: 2026-12-08 4.0-clean nasce com BIGINT em tc_positions/tc_events; só banco novo, bancos existentes cobertos por changelog-rdm-bigint-positions.xml
